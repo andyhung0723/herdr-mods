@@ -10,6 +10,8 @@ const PANELS = [
   { id: "services", label: "Services", icon: "mods/services-inspector/services.svg" },
   { id: "todo", label: "Todo", icon: "mods/todo-list/todo.svg" },
   { id: "api", label: "API", icon: "mods/api-client/api.svg" },
+  { id: "db", label: "DB", icon: "mods/db-client/db.svg" },
+  { id: "schedule", label: "Schedule", icon: "mods/agent-schedule/schedule.svg" },
 ];
 
 function find(node, id) {
@@ -70,7 +72,7 @@ export default class ToolDock extends View {
     const body = find(root, "panel-body");
     const rawPanels = shared("workspace.panels");
     const enabled = Array.isArray(rawPanels)
-      ? [...new Set([...rawPanels, "context", "spectra", "services", "todo", "api"])]
+      ? [...new Set([...rawPanels, "context", "spectra", "services", "todo", "api", "db", "schedule"])]
       : PANELS.map((p) => p.id);
 
     this.syncPanel(space, panel, body, enabled);
