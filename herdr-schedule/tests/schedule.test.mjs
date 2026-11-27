@@ -49,6 +49,7 @@ async function loadModules({ roleProps = {} } = {}) {
     Input: { new: () => makeEl("Input") },
     EditorState: { new: makeInput },
     Editor: { new: () => makeEl("Editor") },
+    TextView: { markdown: () => makeEl("TextView") },
   });
   const herdr = synthetic({
     readTextFile: async (p) => files.get(p) ?? null,
@@ -100,9 +101,11 @@ assert m.is_task_due({"enabled": True, "cadence": "manual", "time": "09:00"}, mo
 assert m.is_task_due({"enabled": True, "cadence": "interval", "intervalMinutes": 30}, mon_900) is True
 
 # Safe argv for all 3 CLIs
-assert "--permission-mode" in m.build_agent_argv("claude", "hi", "safe", "/bin/claude")
+claude_argv = m.build_agent_argv("claude", "hi", "safe", "/bin/claude")
+assert "--disallowedTools" in claude_argv and "--permission-mode" in claude_argv
 assert "--sandbox" in m.build_agent_argv("codex", "hi", "safe", "/bin/codex")
-assert "--mode" in m.build_agent_argv("agy", "hi", "safe", "/bin/agy")
+agy_argv = m.build_agent_argv("agy", "hi", "safe", "/bin/agy")
+assert "--sandbox" in agy_argv and "--mode" not in agy_argv
 
 # Secret redaction
 red = m.redact_secrets("Authorization: Bearer secret_token_1234567890 and sk-ant-abcdefghijklmnop1234")

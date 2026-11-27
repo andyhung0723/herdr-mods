@@ -129,26 +129,39 @@ def validate_cwd(raw_cwd: str | None) -> Path:
     return p
 
 
-def build_agent_argv(agent: str, prompt: str, mode: str, binary: str | None = None) -> list[str]:
+def build_agent_argv(
+    agent: str,
+    prompt: str,
+    mode: str,
+    binary: str | None = None,
+    timeout_sec: int = DEFAULT_TIMEOUT_SEC,
+) -> list[str]:
     eng = str(agent or "claude").lower().strip()
     bin_path = binary or resolve_cli_binary(eng)
     safe = str(mode or "safe").lower().strip() != "standard"
+    effective_prompt = (
+        "[Non-interactive Read-Only Scheduled Task: Do NOT ask for confirmation, do NOT create a plan-only response, "
+        "and do NOT modify or write any project files. Execute the search/analysis directly and output the final report.]\n\n"
+        + prompt
+        if safe
+        else prompt
+    )
 
     if eng == "claude":
-        argv = [bin_path, "-p", prompt]
+        argv = [bin_path, "-p", effective_prompt]
         if safe:
-            argv.extend(["--permission-mode", "plan"])
+            argv.extend(["--permission-mode", "dontAsk", "--disallowedTools", "Edit", "Write", "NotebookEdit"])
         return argv
     if eng == "codex":
         argv = [bin_path, "exec"]
         if safe:
             argv.extend(["--sandbox", "read-only"])
-        argv.append(prompt)
+        argv.append(effective_prompt)
         return argv
     if eng == "agy":
-        argv = [bin_path, "-p", prompt]
+        argv = [bin_path, "-p", effective_prompt, "--print-timeout", f"{int(timeout_sec)}s"]
         if safe:
-            argv.extend(["--mode", "plan"])
+            argv.append("--sandbox")
         return argv
     raise ValueError(f"Unsupported agent: {eng}")
 
@@ -291,7 +304,7 @@ def execute_task(app_home: Path, task: dict[str, Any], *, notify_os: bool = True
     started_ms = int(time.time() * 1000)
     try:
         cwd = validate_cwd(task.get("cwd"))
-        argv = build_agent_argv(agent, prompt, mode)
+        argv = build_agent_argv(agent, prompt, mode, timeout_sec=timeout_sec)
         if dry_run:
             return {"ok": True, "dryRun": True, "argv": argv, "cwd": str(cwd)}
 

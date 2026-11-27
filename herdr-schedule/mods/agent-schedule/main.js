@@ -1,7 +1,7 @@
 // Agent Scheduled Tasks & Inbox mod for Herdr.
 // Supports Right-Side Panel mode (440px) and Wide Popup Workbench (1040x700, Ctrl+B k).
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input, EditorState, Editor } from "gpui-base";
+import { v_flex, h_flex, InputState, Input, EditorState, Editor, TextView } from "gpui-base";
 import {
   theme,
   props,
@@ -92,6 +92,7 @@ export default class AgentScheduleView extends View {
 
     this.activeTab = "inbox"; // inbox | tasks
     this.inboxFilter = "all"; // all | unread | failed
+    this.reportMode = "markdown"; // markdown | raw
     this.selectedRunId = null;
     this.runningTaskId = null;
     this.showTaskForm = false;
@@ -939,6 +940,25 @@ export default class AgentScheduleView extends View {
               .gap(4)
               .items_center()
               .child(
+                div()
+                  .id("run-mode-toggle")
+                  .h(24)
+                  .px(7)
+                  .rounded(6)
+                  .cursor_pointer()
+                  .border(1)
+                  .border_color(t.border)
+                  .text_size(10.5)
+                  .text_color(t.muted)
+                  .tooltip("Switch between Rendered Markdown and Raw Text")
+                  .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                  .on_click((_e, cx) => {
+                    this.reportMode = this.reportMode === "markdown" ? "raw" : "markdown";
+                    cx.notify();
+                  })
+                  .child(this.reportMode === "markdown" ? "Raw" : "MD")
+              )
+              .child(
                 h_flex()
                   .id("run-send-agent")
                   .h(24)
@@ -975,16 +995,34 @@ export default class AgentScheduleView extends View {
           )
       )
       .child(
-        div()
-          .flex_1()
-          .min_h(0)
-          .w_full()
-          .rounded(8)
-          .border(1)
-          .border_color(t.border)
-          .bg(t.input ?? t.background)
-          .overflow_hidden()
-          .child(Editor.new(this.reportViewer).size_full())
+        this.reportMode === "raw"
+          ? div()
+              .flex_1()
+              .min_h(0)
+              .w_full()
+              .rounded(8)
+              .border(1)
+              .border_color(t.border)
+              .bg(t.input ?? t.background)
+              .overflow_hidden()
+              .child(Editor.new(this.reportViewer).size_full())
+          : v_flex()
+              .id(`report-md-scroll-${run.id}`)
+              .flex_1()
+              .min_h(0)
+              .min_w(0)
+              .w_full()
+              .p(12)
+              .rounded(8)
+              .border(1)
+              .border_color(t.border)
+              .bg(t.input ?? t.background)
+              .overflow_y_scrollbar()
+              .child(
+                TextView.markdown(`report-md-${run.id}`, run.output || "*No output*")
+                  .selectable(true)
+                  .scrollable(true)
+              )
       );
   }
 
