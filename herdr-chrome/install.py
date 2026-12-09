@@ -126,7 +126,7 @@ def update_layout(home: Path, dry_run: bool) -> bool:
             if isinstance(content, dict) and content.get("mod") != MOD_NAME:
                 content["mod"] = MOD_NAME
                 changed = True
-            desired_size = {"px": 122}
+            desired_size = {"px": 106}
             if node.get("size") != desired_size:
                 node["size"] = desired_size
                 changed = True
@@ -137,6 +137,7 @@ def update_layout(home: Path, dry_run: bool) -> bool:
                 changed = True
         elif node_id == "sidebar":
             desired_sidebar = {
+                "min": 48,
                 "background": "chrome",
                 "radius": 16,
                 "border": {"width": 1, "color": "border"},

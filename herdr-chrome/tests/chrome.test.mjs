@@ -294,6 +294,142 @@ test("enhanced-workspace-chrome renders integrated #chrome-music-player, #chrome
   assert.equal(events.filter(([k]) => k === "stop_propagation").length, 2);
   assert.ok(events.some(([k, _c, a]) => k === "exec" && a.includes("toggle")));
   assert.equal(view.song.playing, false, "song.playing should reflect updated toggle status");
+
+  // Collapse button exists in expanded brand view and resizes sidebar to 48px rail + compact 112px brand
+  const collapseBtn = findById(tree, "sidebar-collapse-btn");
+  assert.ok(collapseBtn, "Expanded brand should render #sidebar-collapse-btn");
+  collapseBtn._onClick({}, cx);
+  assert.ok(
+    events.some(([k, cmd, args]) => k === "run" && cmd === "layout.resize" && args?.id === "sidebar" && args?.px === 48),
+    "Clicking #sidebar-collapse-btn should resize sidebar to 48px rail matching tool-dock"
+  );
+  assert.ok(
+    events.some(([k, cmd, args]) => k === "run" && cmd === "layout.resize" && args?.id === "brand" && args?.px === 112),
+    "Clicking #sidebar-collapse-btn should compact brand height to 112px"
+  );
+});
+
+test("enhanced-workspace-chrome renders centered rail brand & footer without overlap when collapsed", async () => {
+  const baseDir = path.resolve(import.meta.dirname, "../mods/enhanced-workspace-chrome");
+  const events = [];
+  const sharedState = { "sidebar.width": 276 };
+  let isFooter = false;
+  let sidebarWidth = 48;
+  const makeEl = (type) => {
+    const el = {
+      _type: type,
+      _id: null,
+      _pt: null,
+      _px: null,
+      _justify: null,
+      _tooltip: null,
+      _children: [],
+      _text: [],
+      _onClick: null,
+    };
+    const proxy = new Proxy(el, {
+      get: (target, prop) => {
+        if (prop in target) return target[prop];
+        if (prop === "id") return (id) => { target._id = id; return proxy; };
+        if (prop === "pt") return (v) => { target._pt = v; return proxy; };
+        if (prop === "px") return (v) => { target._px = v; return proxy; };
+        if (prop === "justify_center") return () => { target._justify = "center"; return proxy; };
+        if (prop === "tooltip") return (v) => { target._tooltip = v; return proxy; };
+        if (prop === "on_click") return (fn) => { target._onClick = fn; return proxy; };
+        if (prop === "child") return (c) => {
+          if (typeof c === "string" || typeof c === "number") target._text.push(String(c));
+          else if (c) target._children.push(c);
+          return proxy;
+        };
+        if (prop === "children") return (arr) => {
+          for (const c of arr ?? []) if (c) target._children.push(c);
+          return proxy;
+        };
+        if (prop === "when") return (cond, fn) => {
+          if (cond && typeof fn === "function") fn(proxy);
+          return proxy;
+        };
+        return () => proxy;
+      },
+    });
+    return proxy;
+  };
+  const findById = (node, id) => {
+    if (!node || typeof node !== "object") return null;
+    if (node._id === id) return node;
+    for (const c of node._children ?? []) {
+      const hit = findById(c, id);
+      if (hit) return hit;
+    }
+    return null;
+  };
+
+  const context = vm.createContext({});
+  const synthetic = (values) =>
+    new vm.SyntheticModule(
+      Object.keys(values),
+      function () {
+        for (const [k, v] of Object.entries(values)) this.setExport(k, v);
+      },
+      { context }
+    );
+  const kit = synthetic({ View: class {}, div: () => makeEl("div"), svg: () => makeEl("svg"), image: () => makeEl("image") });
+  const base = synthetic({ h_flex: () => makeEl("h_flex"), v_flex: () => makeEl("v_flex") });
+  const herdr = synthetic({
+    theme: () => ({ surface: "#111", raised: "#222", hover: "#333", border: "#444", foreground: "#fff", muted: "#aaa", dim: "#888", accent: "#8ab8ff", done: "#6be6b5" }),
+    run: (cmd, args) => events.push(["run", cmd, args]),
+    props: () => (isFooter ? { footer: true } : {}),
+    window: () => ({ platform: "macos", fullscreen: false }),
+    shared: (k) => sharedState[k] ?? null,
+    setShared: (k, v) => { sharedState[k] = v; },
+    updates: () => ({ app: { ready: true } }),
+    layout: () => ({ id: "root", children: [{ id: "sidebar", size: { px: sidebarWidth } }] }),
+    exec: async () => ({ code: 0, stdout: "{}", stderr: "" }),
+    appHome: () => "/Users/dev/.config/herdr-app",
+    notify: () => {},
+    playSound: () => {},
+  });
+
+  const mainCode = fs.readFileSync(path.join(baseDir, "main.js"), "utf8");
+  const mod = new vm.SourceTextModule(mainCode, { context });
+  await mod.link((spec) => ({
+    "gpui-kit": kit,
+    "gpui-base": base,
+    herdr,
+    "./date-format.js": synthetic({ formatClock }),
+    "./dog-state.js": synthetic({ computeDogState }),
+  }[spec]));
+  await mod.evaluate();
+
+  const ChromeView = mod.namespace.default;
+  const view = new ChromeView();
+  const cx = { timer: { every: () => {} }, notify: () => {}, stop_propagation: () => {} };
+  view.init({}, cx);
+
+  // Rail brand: clears traffic lights (pt=26) and renders expand, compact clock, compact music
+  const brandTree = view.render(cx);
+  assert.equal(brandTree._pt, 26, "Collapsed brand must reserve top padding for macOS traffic lights");
+  const expandBtn = findById(brandTree, "sidebar-expand-btn");
+  assert.ok(expandBtn, "Collapsed brand should render #sidebar-expand-btn");
+  assert.ok(findById(brandTree, "clock-compact"), "Collapsed brand should render #clock-compact");
+  assert.ok(findById(brandTree, "chrome-music-compact"), "Collapsed brand should render #chrome-music-compact");
+
+  expandBtn._onClick({}, cx);
+  assert.ok(
+    events.some(([k, cmd, args]) => k === "run" && cmd === "layout.resize" && args?.id === "sidebar" && args?.px === 276),
+    "Clicking #sidebar-expand-btn should restore saved sidebar width"
+  );
+
+  // Rail footer: centered icon buttons with tooltips
+  isFooter = true;
+  const footerTree = view.render(cx);
+  const settingsBtn = findById(footerTree, "settings");
+  const machineBtn = findById(footerTree, "machine");
+  assert.equal(settingsBtn._justify, "center");
+  assert.equal(settingsBtn._px, 0);
+  assert.equal(settingsBtn._tooltip, "Settings");
+  assert.equal(machineBtn._justify, "center");
+  assert.equal(machineBtn._tooltip, "Add machine");
 });
 
 test("glass-pane renders distinct focused session indicator bar and tint", async () => {

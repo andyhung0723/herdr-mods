@@ -41,6 +41,19 @@ function find(node, id) {
 
 const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
 
+export function toggleSidebarRail() {
+  const sidebar = find(layout(), "sidebar");
+  const width = sidebar?.size?.px;
+  const isNarrow = (width ?? Infinity) < 160;
+  if (!isNarrow && typeof width === "number" && width >= 160) {
+    setShared("sidebar.width", width);
+  }
+  setShared("sidebar.collapsed", !isNarrow);
+  const restored = Math.max(240, Number(shared("sidebar.width")) || 276);
+  run("layout.resize", { id: "sidebar", px: isNarrow ? restored : 48 });
+  run("layout.resize", { id: "brand", px: isNarrow ? 122 : 112 });
+}
+
 const stopMouseDown = (_e, mCx) => mCx?.stop_propagation?.();
 
 export default class EnhancedWorkspaceChrome extends View {
@@ -293,37 +306,41 @@ export default class EnhancedWorkspaceChrome extends View {
     const t = theme();
     const collapsed = narrow();
     const clock = formatClock(new Date());
-    const dog = this.getDogState();
 
     if (props()?.footer) {
-      const row = (id, icon, label, dim, action) =>
+      const hasUpdate = Boolean(updates().app.ready);
+      const row = (id, icon, label, dim, action, badge = false) =>
         h_flex()
           .id(id)
+          .relative()
           .h(28)
-          .px(8)
-          .gap(9)
+          .when(collapsed, (el) => el.w(34).px(0).justify_center())
+          .when(!collapsed, (el) => el.w_full().px(8).gap(9))
           .items_center()
           .rounded(8)
           .text_color(dim ? t.dim : t.muted)
+          .tooltip(label)
           .hover((s) => s.bg(t.hover).text_color(t.foreground))
           .cursor_pointer()
           .on_click(action)
-          .child(svg(`mods/enhanced-workspace-chrome/${icon}.svg`).size(14))
-          .when(!collapsed, (el) => el.child(label));
+          .child(svg(`mods/enhanced-workspace-chrome/${icon}.svg`).size(14).flex_none())
+          .when(!collapsed, (el) => el.child(label))
+          .when(badge && collapsed, (el) =>
+            el.child(div().absolute().top(4).right(4).size(6).rounded_full().bg(t.accent))
+          )
+          .when(badge && !collapsed, (el) =>
+            el.child(div().size(6).rounded_full().bg(t.accent))
+          );
 
       return v_flex()
         .size_full()
         .border_t(1)
         .border_color(t.border)
-        .px(8)
-        .pt(4)
-        .pb(8)
+        .when(collapsed, (el) => el.px(4).pt(4).pb(6).items_center().justify_center().gap(2))
+        .when(!collapsed, (el) => el.px(8).pt(4).pb(8))
         .text_size(13)
         .child(
-          row("settings", "settings", "Settings", false, () => run("app.settings"))
-            .when(Boolean(updates().app.ready), (el) =>
-              el.child(div().size(6).rounded_full().bg(t.accent))
-            )
+          row("settings", "settings", "Settings", false, () => run("app.settings"), hasUpdate)
         )
         .child(
           row("machine", "plus", "Add machine", true, () =>
@@ -333,43 +350,117 @@ export default class EnhancedWorkspaceChrome extends View {
     }
 
     if (collapsed) {
-      return h_flex()
+      const song = this.song;
+      const hasSong = Boolean(song && song.active && song.title);
+      const isPlaying = Boolean(hasSong && song.playing);
+      const doneColor = t.done ?? "#6be6b5";
+      const isMacWindowed = window()?.platform === "macos" && !window()?.fullscreen;
+      const musicTooltip = hasSong
+        ? `${song.title}${song.artist ? ` · ${song.artist}` : ""}\n點擊${isPlaying ? "暫停" : "播放"}`
+        : "YouTube Music\n點擊嘗試喚醒播放器";
+
+      return v_flex()
         .id("enhanced-brand")
         .size_full()
         .px(6)
+        .pt(isMacWindowed ? 26 : 8)
+        .pb(6)
+        .gap(3)
         .items_center()
         .justify_center()
+        .border_b(1)
+        .border_color(t.border)
         .child(
-          div()
+          h_flex()
             .id("clock-compact")
-            .size(28)
-            .flex()
+            .w(36)
+            .h(18)
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .rounded(6)
+            .cursor_pointer()
+            .tooltip(`${clock.fullDate} ${clock.time}\n點擊複製時間`)
+            .hover((s) => s.bg(t.hover))
+            .on_mouse_down("left", stopMouseDown)
+            .on_click((_e, clickCx) => {
+              clickCx?.stop_propagation?.();
+              this.copyTimestamp(clickCx);
+            })
+            .child(
+              div()
+                .font_semibold()
+                .text_size(10.5)
+                .text_color(t.foreground)
+                .child(clock.hm || clock.time.slice(0, 5))
+            )
+        )
+        .child(
+          h_flex()
+            .id("sidebar-expand-btn")
+            .w(34)
+            .h(28)
+            .flex_none()
             .items_center()
             .justify_center()
             .rounded(8)
-            .bg(t.surface)
-            .border(1)
-            .border_color(t.border)
+            .text_color(t.muted)
             .cursor_pointer()
+            .tooltip("展開側欄")
+            .hover((s) => s.bg(t.hover).text_color(t.foreground))
+            .on_mouse_down("left", stopMouseDown)
+            .on_click((_e, clickCx) => {
+              clickCx?.stop_propagation?.();
+              toggleSidebarRail();
+            })
+            .child(svg("mods/enhanced-workspace-chrome/panel-left.svg").size(14))
+        )
+        .child(
+          h_flex()
+            .id("chrome-music-compact")
+            .relative()
+            .w(34)
+            .h(28)
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .rounded(8)
+            .when(isPlaying, (el) => el.bg(`${doneColor}24`))
+            .cursor_pointer()
+            .tooltip(musicTooltip)
             .hover((s) => s.bg(t.hover))
             .on_mouse_down("left", stopMouseDown)
-            .on_click((_e, cx) => this.copyTimestamp(cx))
+            .on_click((_e, clickCx) => {
+              clickCx?.stop_propagation?.();
+              if (hasSong) this.togglePlay(clickCx);
+              else this.activateYTM(clickCx);
+            })
             .child(
-              svg("mods/enhanced-workspace-chrome/clock.svg")
+              svg(MUSIC_ICON)
                 .size(14)
-                .text_color(t.accent)
+                .text_color(isPlaying ? doneColor : hasSong ? t.muted : t.dim)
+            )
+            .when(isPlaying, (el) =>
+              el.child(
+                div()
+                  .absolute()
+                  .top(4)
+                  .right(4)
+                  .size(4)
+                  .rounded_full()
+                  .bg(doneColor)
+              )
             )
         );
     }
 
-    const walkPx = Math.round((dog.offset || 0) * 4.2);
-    const isResting = dog.mode === "sit";
+    const isMacWindowed = window()?.platform === "macos" && !window()?.fullscreen;
 
     return v_flex()
       .id("enhanced-brand")
       .size_full()
       .px(10)
-      .pt(8)
+      .pt(isMacWindowed ? 28 : 8)
       .pb(4)
       .justify_center()
       .child(
@@ -394,9 +485,6 @@ export default class EnhancedWorkspaceChrome extends View {
               .cursor_pointer()
               .rounded(6)
               .px(2)
-              .when(window()?.platform === "macos" && !window()?.fullscreen, (el) =>
-                el.pl(72)
-              )
               .hover((s) => s.bg(t.hover))
               .on_mouse_down("left", stopMouseDown)
               .on_click((_e, cx) => this.copyTimestamp(cx))
@@ -424,76 +512,45 @@ export default class EnhancedWorkspaceChrome extends View {
               .child(
                 h_flex()
                   .flex_none()
-                  .px(6)
-                  .h(18)
-                  .rounded(6)
-                  .bg(t.raised)
-                  .border(1)
-                  .border_color(t.border)
-                  .items_center()
-                  .child(
-                    div()
-                      .text_size(10)
-                      .font_medium()
-                      .text_color(t.muted)
-                      .child(clock.date)
-                  )
-              )
-          )
-          // Hairline Glass Divider
-          .child(div().w_full().h(1).bg(t.border))
-          // Middle Row: Full-Width Pixel Pet Promenade
-          .child(
-            h_flex()
-              .id("pixel-dog-runway")
-              .w_full()
-              .h(20)
-              .items_center()
-              .justify_between()
-              .cursor_pointer()
-              .rounded(6)
-              .px(2)
-              .hover((s) => s.bg(t.hover))
-              .on_mouse_down("left", stopMouseDown)
-              .on_click((_e, cx) => this.bark(cx))
-              .child(
-                h_flex()
-                  .flex_1()
-                  .h_full()
-                  .items_end()
-                  .pb(1)
-                  .overflow_hidden()
-                  .child(
-                    div()
-                      .pl(walkPx)
-                      .child(
-                        image(`mods/enhanced-workspace-chrome/${dog.svg}`)
-                          .w(28)
-                          .h(18)
-                          .flex_none()
-                      )
-                  )
-              )
-              .child(
-                h_flex()
-                  .flex_none()
                   .items_center()
                   .gap(4)
-                  .px(5)
-                  .h(16)
-                  .rounded(5)
-                  .bg(t.raised)
                   .child(
-                    div()
-                      .size(4)
-                      .rounded_full()
-                      .bg(isResting ? t.blocked : t.done)
+                    h_flex()
+                      .flex_none()
+                      .px(5)
+                      .h(18)
+                      .rounded(6)
+                      .bg(t.raised)
+                      .border(1)
+                      .border_color(t.border)
+                      .items_center()
+                      .child(
+                        div()
+                          .text_size(10)
+                          .font_medium()
+                          .text_color(t.muted)
+                          .child(clock.date)
+                      )
                   )
                   .child(
                     div()
-                      .text_size(9.5)
+                      .id("sidebar-collapse-btn")
+                      .size(20)
+                      .flex_none()
+                      .flex()
+                      .items_center()
+                      .justify_center()
+                      .rounded(6)
                       .text_color(t.dim)
-                      .child(isResting ? "休息中" : "散步中")
+                      .cursor_pointer()
+                      .tooltip("收合側欄 (Icon Rail)")
+                      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                      .on_mouse_down("left", stopMouseDown)
+                      .on_click((_e, clickCx) => {
+                        clickCx?.stop_propagation?.();
+                        toggleSidebarRail();
+                      })
+                      .child(svg("mods/enhanced-workspace-chrome/panel-left.svg").size(12))
                   )
               )
           )
