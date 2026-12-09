@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import vm from "node:vm";
 import { readFile } from "node:fs/promises";
 
-async function harness({ props: customProps = {}, exec: customExec = null } = {}) {
+async function harness({ props: customProps = {}, exec: customExec = null, sidebarPx = 268 } = {}) {
   const events = [];
   const sharedMap = new Map();
 
@@ -37,7 +37,7 @@ async function harness({ props: customProps = {}, exec: customExec = null } = {}
     window: () => ({ platform: "macos", fullscreen: false }),
     layout: () => ({
       id: "root",
-      children: [{ id: "sidebar", size: { px: 268 } }],
+      children: [{ id: "sidebar", size: { px: sidebarPx } }],
     }),
     props: () => customProps,
   };
@@ -186,4 +186,19 @@ test("enhanced-spaces icon picker always renders .png custom icons with image() 
   assert.ok(imagesLoaded.includes("icons/spaces/eForm.png"), "PNG custom icon must render via image()");
   assert.equal(svgsLoaded.includes("icons/spaces/eForm.png"), false, "PNG custom icon must NOT render via svg()");
   assert.ok(svgsLoaded.includes("icons/spaces/logo.svg"), "SVG custom icon in monochrome mode renders via svg()");
+});
+
+test("enhanced-spaces renders custom avatars in collapsed rail mode (76px)", async () => {
+  const { View, svgsLoaded, imagesLoaded, sharedMap, cx } = await harness({ sidebarPx: 76 });
+  sharedMap.set("space.icons", {
+    sp1: { kind: "image", value: "icons/spaces/eForm.png" },
+    sp2: { kind: "svg", value: "icons/spaces/team.svg" },
+  });
+
+  const instance = new View();
+  instance.init({}, cx);
+  const rendered = instance.render(cx);
+  assert.ok(rendered);
+  assert.ok(imagesLoaded.includes("icons/spaces/eForm.png"), "Collapsed rail should render custom PNG space avatar");
+  assert.ok(svgsLoaded.includes("icons/spaces/team.svg"), "Collapsed rail should render custom SVG space avatar");
 });
