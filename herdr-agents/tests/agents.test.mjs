@@ -77,4 +77,10 @@ test("agents main.js - contains subStats and badge rendering", () => {
   assert.match(content, /⚡ \$\{stats\.working\}\/\$\{stats\.total\}/);
   assert.match(content, /! \$\{stats\.blocked\}\/\$\{stats\.total\}/);
   assert.match(content, /subagent.*working.*needs you.*idle/);
+  // Rail mode renders centered icon tiles with corner status & tooltip instead of legacy bottom »
+  assert.match(content, /cornerStatus/);
+  assert.match(content, /\.w\(34\)/);
+  assert.doesNotMatch(content, /\.id\("collapse"\)/);
+  assert.match(content, /export function computeDockBadge\(agentList\)/);
+  assert.match(content, /setBadge\(dockBadge\)/);
 });

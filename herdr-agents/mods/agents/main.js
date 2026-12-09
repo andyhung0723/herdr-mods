@@ -3,7 +3,7 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
+import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, setBadge, openOverlay, closeOverlay, props, window, layout } from "herdr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -17,13 +17,15 @@ function find(node, id) {
 // The sidebar's rail goes by its width, not a flag: dragging its edge narrows it too.
 const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
 
-// To the rail (on macOS wide enough for the traffic lights), or back to the width it had.
+// To the rail (matching the 48px tool-dock), or back to the width it had.
 function toggleSidebar() {
   const width = find(layout(), "sidebar")?.size?.px;
-  if (!narrow()) setShared("sidebar.width", width);
+  if (!narrow() && typeof width === "number" && width >= 160) setShared("sidebar.width", width);
   // Mods edited before the rail went by width still read the flag.
   setShared("sidebar.collapsed", !narrow());
-  run("layout.resize", { id: "sidebar", px: narrow() ? (shared("sidebar.width") ?? 268) : window()?.platform === "macos" ? 76 : 44 });
+  const restored = Math.max(240, Number(shared("sidebar.width")) || 276);
+  run("layout.resize", { id: "sidebar", px: narrow() ? restored : 48 });
+  run("layout.resize", { id: "brand", px: narrow() ? 122 : 112 });
 }
 
 const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}]+/u, "").trim();
@@ -52,6 +54,14 @@ export const kidStatus = (k, listed) => {
   const s = (listed?.get ? listed.get(k?.address) : listed?.[k?.address]) ?? k?.status;
   return s === "error" ? "blocked" : s === "done" ? "idle" : s;
 };
+
+export function computeDockBadge(agentList) {
+  let blocked = 0;
+  for (const a of agentList ?? []) {
+    if (a?.status === "blocked") blocked += 1;
+  }
+  return blocked > 0 ? String(blocked) : null;
+}
 
 export function subStats(subs, listed) {
   const total = subs?.length ?? 0;
@@ -238,6 +248,13 @@ export default class Agents extends View {
     const collapsed = narrow();
     const sort = sortOf();
     let list = agents();
+    if (typeof setBadge === "function") {
+      const dockBadge = computeDockBadge(list);
+      if (dockBadge !== this._lastDockBadge) {
+        this._lastDockBadge = dockBadge;
+        setBadge(dockBadge);
+      }
+    }
     this.listed = new Map(list.map((a) => [a.address, a.status]));
     const all = terminals();
     this.migratePins(all);
@@ -322,17 +339,53 @@ export default class Agents extends View {
       // An agent on another machine (`vps/t7`) says which.
       const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
       if (collapsed) {
+        const tipName = a.space_name || label(a) || `Agent ${i + 1}`;
+        const tip = `${tipName}${more ? ` · ${more}` : ""} (${a.status})`;
+        const cornerStatus = () => {
+          if (a.status === "working") {
+            return div()
+              .absolute()
+              .bottom(2)
+              .right(2)
+              .child(svg("mods/workspace-chrome/spinner.svg").size(10).flex_none().text_color(t.working).spin(900));
+          }
+          if (a.status === "blocked") {
+            return div()
+              .absolute()
+              .top(2)
+              .right(2)
+              .size(12)
+              .rounded(4)
+              .bg(t.blocked + "33")
+              .text_size(9)
+              .font_bold()
+              .text_color(t.blocked)
+              .flex()
+              .items_center()
+              .justify_center()
+              .child("!");
+          }
+          if (a.status === "done") {
+            return div().absolute().top(3).right(3).size(7).rounded_full().bg(t.done ?? t.accent);
+          }
+          return div().absolute().top(3).right(3).size(6).rounded_full().border(1.5).border_color(t.idle ?? t.dim);
+        };
         return h_flex()
+          .relative()
           .id(`ag-${a.address}`)
-          .h(26)
-          .px(8)
+          .w(34)
+          .h(32)
           .flex_none()
           .items_center()
-          .gap(4)
-          .hover((s) => s.bg(t.hover))
+          .justify_center()
+          .rounded(8)
+          .cursor_pointer()
+          .tooltip(tip)
+          .when(a.focused, (el) => el.bg(t.selected).border(1).border_color(t.accent ?? t.border))
+          .when(!a.focused, (el) => el.hover((s) => s.bg(t.hover)))
           .on_click(() => run("pane.focus", { pane: a.pane }))
-          .child(div().flex_1().min_w(0).whitespace_nowrap().text_right().text_color(t.muted).child(String(i + 1)))
-          .child(h_flex().w(14).flex_none().items_center().justify_center().child(this.status(t, a, true)));
+          .child(pic ?? div().text_size(11.5).font_semibold().text_color(a.focused ? t.foreground : t.muted).child(String(i + 1)))
+          .child(cornerStatus());
       }
       const when = this.since(a);
       const idle = a.status === "idle" && !a.focused;
@@ -464,23 +517,16 @@ export default class Agents extends View {
       .when(list.length === 0 && !collapsed, (el) =>
         el.child(div().px(12).text_size(12).text_color(t.dim).child("No agent status yet. Agents show up here when they report their status. Older versions and agents inside tmux may not.")),
       )
-      .child(v_flex().id("ag-list").flex_1().min_h(0).px(collapsed ? 0 : 8).overflow_y_scrollbar().mode("always").children(rows))
-      .when(collapsed, (el) =>
-        el.child(
-          h_flex()
-            .h(28)
-            .items_center()
-            .justify_center()
-            .child(
-              div()
-                .id("collapse")
-                .text_size(13)
-                .text_color(t.dim)
-                .hover((s) => s.text_color(t.foreground))
-                .on_click(toggleSidebar)
-                .child("»"),
-            ),
-        ),
+      .child(
+        v_flex()
+          .id("ag-list")
+          .flex_1()
+          .min_h(0)
+          .when(collapsed, (el) => el.px(0).pt(6).pb(6).items_center().gap(4))
+          .when(!collapsed, (el) => el.px(8))
+          .overflow_y_scrollbar()
+          .mode("always")
+          .children(rows)
       );
   }
 }
