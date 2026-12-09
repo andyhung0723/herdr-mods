@@ -93,6 +93,7 @@ test("tool-dock - renders fixed icon rail with tooltips and toggles panels witho
     shared: (k) => sharedState[k],
     setShared: (k, v) => { sharedState[k] = v; },
     layout: () => layoutDoc,
+    updates: () => ({ app: { ready: true } }),
   });
 
   const code = fs.readFileSync(path.resolve(import.meta.dirname, "../mods/tool-dock/main.js"), "utf-8");
@@ -142,6 +143,16 @@ test("tool-dock - renders fixed icon rail with tooltips and toggles panels witho
   assert.ok(events.some(([a, args]) => a === "layout.select" && args?.stack === "panel-body" && args?.child === "todo"));
   assert.ok(events.some(([a, args]) => a === "layout.show" && args?.id === "panel"));
   assert.equal(events.some(([a]) => a === "layout.resize"), false, "Should never trigger layout.resize");
+
+  // Bottom utility icons: Add machine and Settings
+  const addMachineBtn = findById(rendered, "dock-add-machine");
+  const settingsBtn = findById(rendered, "dock-settings");
+  assert.equal(addMachineBtn?._tooltip, "Add machine");
+  assert.equal(settingsBtn?._tooltip, "Settings");
+  addMachineBtn._onClick(null, cx);
+  settingsBtn._onClick(null, cx);
+  assert.ok(events.some(([a, args]) => a === "mod.open" && args?.name === "machine-add"));
+  assert.ok(events.some(([a]) => a === "app.settings"));
 });
 
 test("enhanced-tabs - auto-scrolls when overflowing, pauses on hover, reverses at edge, and resets when fitting", async () => {
@@ -261,4 +272,88 @@ test("enhanced-tabs - auto-scrolls when overflowing, pauses on hover, reverses a
   assert.equal(view.scrollOffset, 0);
   rendered._onWheel({ delta: { x: 0, y: -2 } }, cx);
   assert.ok(events.some(([a]) => a === "tab.next"));
+});
+
+test("enhanced-tabs - computes traffic-light padding accurately and shows sidebar restore button when hidden", async () => {
+  const events = [];
+  let sidebarState = { id: "sidebar", hidden: true, size: { px: 276 } };
+  const makeEl = (type) => {
+    const el = { _type: type, _id: null, _pl: null, _onClick: null, _tooltip: null, _children: [] };
+    const proxy = new Proxy(el, {
+      get: (target, prop) => {
+        if (prop in target) return target[prop];
+        if (prop === "id") return (id) => { target._id = id; return proxy; };
+        if (prop === "pl") return (v) => { target._pl = v; return proxy; };
+        if (prop === "tooltip") return (v) => { target._tooltip = v; return proxy; };
+        if (prop === "on_click") return (fn) => { target._onClick = fn; return proxy; };
+        if (prop === "child") return (c) => { if (c) target._children.push(c); return proxy; };
+        if (prop === "children") return (arr) => { for (const c of arr || []) if (c) target._children.push(c); return proxy; };
+        if (prop === "when") return (cond, fn) => { if (cond && typeof fn === "function") fn(proxy); return proxy; };
+        return () => proxy;
+      },
+    });
+    return proxy;
+  };
+  const findById = (el, id) => {
+    if (!el || typeof el !== "object") return null;
+    if (el._id === id) return el;
+    for (const c of el._children || []) {
+      const f = findById(c, id);
+      if (f) return f;
+    }
+    return null;
+  };
+
+  const context = vm.createContext({ Date, Math, RegExp });
+  const synthetic = (values) =>
+    new vm.SyntheticModule(
+      Object.keys(values),
+      function () {
+        for (const [k, v] of Object.entries(values)) this.setExport(k, v);
+      },
+      { context }
+    );
+
+  const kit = synthetic({ View: class {}, div: () => makeEl("div"), svg: () => makeEl("svg"), image: () => makeEl("image") });
+  const base = synthetic({ h_flex: () => makeEl("h_flex") });
+  const herdr = synthetic({
+    spaces: () => [{ id: "sp1", active: true, tabs: [{ id: "t1", name: "Tab 1", active: true }] }],
+    panes: () => [],
+    run: (act, args) => events.push([act, args]),
+    openOverlay: () => {},
+    theme: () => ({ foreground: "#fff", muted: "#aaa", dim: "#888", border: "#333", selected: "#222", hover: "#444", input: "#555" }),
+    window: () => ({ platform: "macos", titlebar: "none", fullscreen: false, buttons: false }),
+    layout: () => ({ id: "root", padding: 12, gap: 12, traffic_lights: [18, 20], children: [sidebarState] }),
+    settings: () => ({ zoom: 1 }),
+  });
+
+  const code = fs.readFileSync(path.resolve(import.meta.dirname, "../mods/enhanced-tabs/main.js"), "utf-8");
+  const mod = new vm.SourceTextModule(code, { context });
+  await mod.link((name) => ({ "gpui-kit": kit, "gpui-base": base, herdr }[name]));
+  await mod.evaluate();
+
+  const { default: Tabs, computeLightsPadding } = mod.namespace;
+  const cx = { timer: { every: () => {} }, notify: () => {} };
+  const view = new Tabs();
+  view.init({}, cx);
+
+  // Hidden sidebar: reserves 70px padding after root.padding(12) and shows #sidebar-restore
+  const hiddenTree = view.render();
+  assert.equal(hiddenTree._pl, 70);
+  const restoreBtn = findById(hiddenTree, "sidebar-restore");
+  assert.ok(restoreBtn, "Hidden sidebar should render #sidebar-restore button in tab bar");
+  restoreBtn._onClick({}, cx);
+  assert.ok(events.some(([a, args]) => a === "layout.show" && args?.id === "sidebar"));
+
+  // Rail sidebar (76px) + root.padding(12) + gap(12): traffic lights cleared, no restore button
+  sidebarState = { id: "sidebar", hidden: false, size: { px: 76 } };
+  const railTree = view.render();
+  assert.equal(railTree._pl, 10);
+  assert.equal(findById(railTree, "sidebar-restore"), null);
+
+  // Fullscreen macOS: always 10px
+  assert.equal(
+    computeLightsPadding({ padding: 12, gap: 12, traffic_lights: [18, 20] }, { hidden: true }, { platform: "macos", titlebar: "none", fullscreen: true }, 1),
+    10
+  );
 });

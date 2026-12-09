@@ -1,6 +1,6 @@
-import { View, svg } from "gpui-kit";
+import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { spaces, run, theme, shared, setShared, layout } from "herdr";
+import { spaces, run, theme, shared, setShared, layout, updates } from "herdr";
 
 const PANELS = [
   { id: "files", label: "Files", icon: "mods/files/file.svg" },
@@ -124,6 +124,31 @@ export default class ToolDock extends View {
     };
 
     const items = PANELS.filter((p) => enabled.includes(p.id)).map(dockItem);
+    const hasUpdate = Boolean(updates()?.app?.ready);
+
+    const utilityItem = (id, label, icon, action, badge = false) =>
+      h_flex()
+        .id(id)
+        .relative()
+        .h(32)
+        .rounded(8)
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .tooltip(label)
+        .border(1)
+        .border_color("#00000000")
+        .text_color(t.muted)
+        .hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .on_mouse_down("left", stop)
+        .on_click((_e, clickCx) => {
+          action();
+          clickCx?.notify?.();
+        })
+        .child(svg(icon).size(15).flex_none())
+        .when(badge, (el) =>
+          el.child(div().absolute().top(5).right(5).size(6).rounded_full().bg(t.accent))
+        );
 
     return v_flex()
       .id("tool-dock")
@@ -132,6 +157,25 @@ export default class ToolDock extends View {
       .px(6)
       .gap(4)
       .items_stretch()
-      .children(items);
+      .children(items)
+      .child(div().flex_1())
+      .child(div().h(1).bg(t.border).my(2))
+      .child(
+        utilityItem(
+          "dock-add-machine",
+          "Add machine",
+          "mods/enhanced-workspace-chrome/plus.svg",
+          () => run("mod.open", { name: "machine-add" })
+        )
+      )
+      .child(
+        utilityItem(
+          "dock-settings",
+          "Settings",
+          "mods/enhanced-workspace-chrome/settings.svg",
+          () => run("app.settings"),
+          hasUpdate
+        )
+      );
   }
 }

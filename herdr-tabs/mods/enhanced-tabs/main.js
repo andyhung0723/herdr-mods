@@ -16,6 +16,21 @@ function find(node, id) {
   return null;
 }
 
+export function computeLightsPadding(root, sidebar, w, zoom = 1) {
+  if (!(w?.platform === "macos" && w.titlebar === "none" && !w.fullscreen && root?.traffic_lights)) {
+    return 10;
+  }
+  const rootPad = typeof root.padding === "number"
+    ? root.padding
+    : Array.isArray(root.padding)
+      ? (root.padding[1] ?? root.padding[0] ?? 0)
+      : 0;
+  const rootGap = typeof root.gap === "number" ? root.gap : 0;
+  const sidebarOccupied = sidebar?.hidden ? 0 : ((sidebar?.size?.px ?? 0) + rootGap);
+  const safeEdge = (root.traffic_lights[0] + 64) / (zoom || 1);
+  return Math.max(10, Math.ceil(safeEdge - rootPad - sidebarOccupied));
+}
+
 export default class Tabs extends View {
   init(_props, cx) {
     this.pressed = null;
@@ -158,10 +173,8 @@ export default class Tabs extends View {
         .when(c.active, el => el.child(div().id(`close-${c.id}`).text_color(t.dim).on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); run("tab.close", { id: c.id }); }).child(svg("mods/pane/close.svg").size(12))));
     };
     const root = layout(), sidebar = find(root, "sidebar"), w = window();
-    // Old saved rails and a dragged-narrow sidebar can be smaller than the window buttons.
-    const lightsPadding = w?.platform === "macos" && w.titlebar === "none" && !w.fullscreen && root?.traffic_lights
-      ? Math.max(10, (root.traffic_lights[0] + 64) / settings().zoom - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0))
-      : 10;
+    // Account for root padding and gap so traffic lights never overlap tabs in expanded, rail, or hidden sidebar modes.
+    const lightsPadding = computeLightsPadding(root, sidebar, w, settings().zoom);
     const maxOffset = this.getMaxScrollOffset();
     const offsetPx = maxOffset > 1 ? Math.round(Math.min(this.scrollOffset, maxOffset)) : 0;
 
@@ -173,6 +186,25 @@ export default class Tabs extends View {
         hcx?.notify?.();
       })
       .on_scroll_wheel((e, wcx) => this.handleScrollWheel(e, wcx))
+      .when(Boolean(sidebar?.hidden), (el) =>
+        el.child(
+          div()
+            .id("sidebar-restore")
+            .size(26)
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(6)
+            .text_color(t.muted)
+            .cursor_pointer()
+            .tooltip("展開左側欄 (Cmd+B)")
+            .hover((s) => s.bg(t.hover).text_color(t.foreground))
+            .on_mouse_down("left", stop)
+            .on_click(() => run("layout.show", { id: "sidebar" }))
+            .child(svg("mods/workspace-chrome/panel-left.svg").size(14))
+        )
+      )
       .child(
         h_flex()
           .id("tab-scroll")
