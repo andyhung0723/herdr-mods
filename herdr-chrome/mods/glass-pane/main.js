@@ -1,7 +1,7 @@
 // Glass pane header for framed Liquid Glass terminal cards.
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { panes, props, run, theme, home, layout } from "herdr";
+import { panes, props, run, theme, home, layout, shared } from "herdr";
 
 function paneFrame(node) {
   if (!node || node.hidden) return null;
@@ -39,10 +39,24 @@ function withAlpha(hex, alphaHex) {
 export default class GlassPane extends View {
   init() {
     this.hovered = false;
+    this.focusedPane = null;
+    this.flashPane = null;
+    this.flashGeneration = 0;
   }
 
-  me() {
-    return panes().find((p) => p.pane === props()?.pane);
+  trackFocus(p, cx) {
+    const focusedPane = p.focused ? p.pane : null;
+    if (this.focusedPane === focusedPane) return;
+    this.focusedPane = focusedPane;
+    this.flashPane = null;
+    const generation = ++this.flashGeneration;
+    if (!focusedPane || !cx?.timer?.after) return;
+    this.flashPane = focusedPane;
+    cx.timer.after(600, (cx) => {
+      if (generation !== this.flashGeneration) return;
+      this.flashPane = null;
+      cx.notify();
+    });
   }
 
   button(t, id, iconName, command, args) {
@@ -59,16 +73,27 @@ export default class GlassPane extends View {
       .child(svg(`mods/pane/${iconName}.svg`).size(14));
   }
 
-  render() {
+  render(cx) {
     const t = theme();
-    const p = this.me();
+    const all = panes();
+    const paneId = props()?.pane;
+    const p = all.find((p) => p.pane === paneId);
     if (!p) return div();
+    this.trackFocus(p, cx);
+    const customName = p.name?.trim();
     const name =
+      customName ||
       ((p.program?.agent || p.program?.shell) && p.program.name) ||
       p.title ||
       p.program?.name ||
       "shell";
     const isFocused = Boolean(p.focused);
+    const highlighted =
+      shared("workspace.previewPane") === p.pane || this.flashPane === p.pane;
+    const paneLabel =
+      !customName && all.some((other) => other.tab === p.tab && other.pane !== p.pane)
+        ? p.pane.slice(-6)
+        : null;
     const accent = t.accent ?? "#8ab8ff";
     const pic = icon(p.program, 14, isFocused ? accent : t.dim);
     const st = p.status;
@@ -80,10 +105,12 @@ export default class GlassPane extends View {
       .px(12)
       .gap(8)
       .items_center()
-      .bg(isFocused ? withAlpha(accent, "1f") : "#00000024")
+      .bg(
+        highlighted ? withAlpha(accent, "40") : isFocused ? withAlpha(accent, "1f") : "#00000024"
+      )
       .when(bottom, (el) => el.border_t(1))
       .when(!bottom, (el) => el.border_b(1))
-      .border_color(isFocused ? withAlpha(accent, "66") : t.border)
+      .border_color(highlighted ? accent : isFocused ? withAlpha(accent, "66") : t.border)
       .text_size(12)
       .on_hover((hovered, cx) => {
         this.hovered = hovered;
@@ -97,16 +124,30 @@ export default class GlassPane extends View {
           .h(14)
           .rounded(2)
           .flex_none()
-          .bg(isFocused ? accent : "#ffffff1a")
+          .bg(highlighted || isFocused ? accent : "#ffffff1a")
       )
       .when(Boolean(pic), (el) => el.child(pic))
+      .when(Boolean(paneLabel), (el) =>
+        el.child(
+          div()
+            .id(`pane-label-${pane}`)
+            .flex_none()
+            .px(5)
+            .rounded(4)
+            .bg(withAlpha(accent, "1f"))
+            .text_color(accent)
+            .text_size(10.5)
+            .tooltip(pane)
+            .child(paneLabel)
+        )
+      )
       .child(
         div()
           .flex_none()
           .truncate()
           .max_w(260)
           .font_medium()
-          .text_color(isFocused ? t.foreground : t.dim)
+          .text_color(highlighted || isFocused ? t.foreground : t.dim)
           .child(name)
       )
       .child(div().flex_1().truncate().text_color(isFocused ? t.muted : t.dim).child(folder(p.cwd)))

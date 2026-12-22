@@ -201,6 +201,7 @@ test("enhanced-tabs - auto-scrolls when overflowing, pauses on hover, reverses a
   const herdr = synthetic({
     spaces: () => [{ id: "sp1", active: true, tabs: [{ id: "t1", name: "Tab 1", active: true }, { id: "t2", name: "Tab 2", active: false }] }],
     panes: () => [],
+    focused: () => null,
     run: (act, args) => events.push([act, args]),
     openOverlay: () => {},
     theme: () => ({ foreground: "#fff", muted: "#aaa", dim: "#888", border: "#333", selected: "#222", hover: "#444", input: "#555", working: "#0ff", blocked: "#f00", done: "#0f0" }),
@@ -321,6 +322,7 @@ test("enhanced-tabs - computes traffic-light padding accurately and shows sideba
   const herdr = synthetic({
     spaces: () => [{ id: "sp1", active: true, tabs: [{ id: "t1", name: "Tab 1", active: true }] }],
     panes: () => [],
+    focused: () => null,
     run: (act, args) => events.push([act, args]),
     openOverlay: () => {},
     theme: () => ({ foreground: "#fff", muted: "#aaa", dim: "#888", border: "#333", selected: "#222", hover: "#444", input: "#555" }),
@@ -358,4 +360,129 @@ test("enhanced-tabs - computes traffic-light padding accurately and shows sideba
     computeLightsPadding({ padding: 12, gap: 12, traffic_lights: [18, 20] }, { hidden: true }, { platform: "macos", titlebar: "none", fullscreen: true }, 1),
     10
   );
+});
+
+async function focusHistoryHarness() {
+  const events = [];
+  const tabs = [{ id: "ta", name: "A" }, { id: "tb", name: "B" }];
+  let livePanes = [
+    { pane: "pa", tab: "ta" },
+    { pane: "pb", tab: "ta" },
+    { pane: "pc", tab: "tb" },
+    { pane: "pd", tab: "tb" },
+  ];
+  let currentPane = "pa";
+  let rejectFocus = false;
+  const makeEl = () => {
+    const el = { _id: null, _children: [], _onClick: null };
+    const proxy = new Proxy(el, {
+      get(target, prop) {
+        if (prop in target) return target[prop];
+        if (prop === "id") return (id) => { target._id = id; return proxy; };
+        if (prop === "on_click") return (fn) => { target._onClick = fn; return proxy; };
+        if (prop === "child") return (child) => { if (child) target._children.push(child); return proxy; };
+        if (prop === "children") return (children) => { target._children.push(...children); return proxy; };
+        if (prop === "when") return (condition, fn) => { if (condition) fn(proxy); return proxy; };
+        return () => proxy;
+      },
+    });
+    return proxy;
+  };
+  const findById = (el, id) => {
+    if (typeof el !== "object" || !el) return null;
+    if (el._id === id) return el;
+    return el._children.map((child) => findById(child, id)).find(Boolean) ?? null;
+  };
+  const context = vm.createContext({ Date, Math, RegExp, Set });
+  const synthetic = (values) => new vm.SyntheticModule(Object.keys(values), function () {
+    for (const [key, value] of Object.entries(values)) this.setExport(key, value);
+  }, { context });
+  const kit = synthetic({ View: class {}, div: makeEl, svg: makeEl, image: makeEl });
+  const base = synthetic({ h_flex: makeEl });
+  const herdr = synthetic({
+    spaces: () => [{ id: "space", active: true, tabs }],
+    panes: () => livePanes,
+    focused: () => currentPane ? { pane: currentPane } : null,
+    run: (action, args) => {
+      events.push([action, args]);
+      if (action === "pane.focus" && !rejectFocus) currentPane = args.pane;
+    },
+    openOverlay: () => {},
+    theme: () => ({ foreground: "#fff", muted: "#aaa", dim: "#888", border: "#333", hover: "#444" }),
+    window: () => ({}),
+    layout: () => ({}),
+    settings: () => ({ zoom: 1 }),
+  });
+  const code = fs.readFileSync(path.resolve(import.meta.dirname, "../mods/enhanced-tabs/main.js"), "utf-8");
+  const mod = new vm.SourceTextModule(code, { context });
+  await mod.link((name) => ({ "gpui-kit": kit, "gpui-base": base, herdr }[name]));
+  await mod.evaluate();
+  const cx = { notify: () => {}, stop_propagation: () => {} };
+  const view = new mod.namespace.default();
+  view.init({}, cx);
+  const render = () => view.render();
+  render();
+  return {
+    events,
+    visit(pane) { currentPane = pane; render(); },
+    close(pane) { livePanes = livePanes.filter((p) => p.pane !== pane); render(); },
+    rejectFocus(value) { rejectFocus = value; },
+    click(id) {
+      const button = findById(render(), id);
+      assert.ok(button, `Should render ${id}`);
+      button._onClick({}, cx);
+      render();
+    },
+    focused: () => currentPane,
+  };
+}
+
+test("enhanced-tabs - focus history crosses tabs and replay keeps forward navigation available", async () => {
+  const h = await focusHistoryHarness();
+  h.visit("pb");
+  h.visit("pc");
+  h.visit(null);
+  h.visit("pc");
+  h.click("focus-back");
+  assert.equal(h.focused(), "pb");
+  h.click("focus-back");
+  assert.equal(h.focused(), "pa");
+  h.click("focus-back");
+  assert.equal(h.events.length, 2, "History start does not issue another command");
+  h.click("focus-forward");
+  assert.equal(h.focused(), "pb");
+  h.click("focus-forward");
+  assert.equal(h.focused(), "pc");
+  h.click("focus-forward");
+  assert.equal(h.events.length, 4, "Repeated renders and replay do not append history entries");
+  assert.ok(h.events.every(([action]) => action === "pane.focus"));
+});
+
+test("enhanced-tabs - focus history skips closed panes and clears forward branch after another selection", async () => {
+  const h = await focusHistoryHarness();
+  h.visit("pb");
+  h.visit("pc");
+  h.close("pb");
+  h.click("focus-back");
+  assert.equal(h.focused(), "pa");
+  h.visit("pd");
+  h.click("focus-forward");
+  assert.equal(h.focused(), "pd");
+  assert.equal(h.events.length, 1, "A new focus clears the former forward branch");
+  h.click("focus-back");
+  assert.equal(h.focused(), "pa");
+  assert.ok(h.events.every(([, args]) => args.pane !== "pb"), "Never targets a closed pane");
+});
+
+test("enhanced-tabs - rejected focus navigation preserves its history cursor", async () => {
+  const h = await focusHistoryHarness();
+  h.visit("pc");
+  h.rejectFocus(true);
+  h.click("focus-back");
+  assert.equal(h.focused(), "pc");
+  h.rejectFocus(false);
+  h.click("focus-back");
+  assert.equal(h.focused(), "pa", "A failed focus command can be retried");
+  h.click("focus-forward");
+  assert.equal(h.focused(), "pc");
 });

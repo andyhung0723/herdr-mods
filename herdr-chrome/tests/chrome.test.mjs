@@ -432,7 +432,7 @@ test("enhanced-workspace-chrome renders centered rail brand & footer without ove
   assert.equal(machineBtn._tooltip, "Add machine");
 });
 
-test("glass-pane renders distinct focused session indicator bar and tint", async () => {
+async function glassPaneHarness() {
   const paneDir = path.resolve(import.meta.dirname, "../mods/glass-pane");
   const makeEl = (type) => {
     const el = {
@@ -482,7 +482,28 @@ test("glass-pane renders distinct focused session indicator bar and tint", async
     return null;
   };
 
-  let currentPane = null;
+  const state = {
+    panes: [
+      { pane: "p1", tab: "tab1", cwd: "/Users/dev/project", title: "claude", focused: true, status: "idle", program: { name: "Claude Code", agent: true, icon: "claude.svg", tint: true } },
+      { pane: "p2", tab: "tab1", cwd: "/Users/dev/other", title: "zsh", focused: false, status: "idle", program: { name: "zsh", shell: true, icon: "term.svg", tint: true } },
+    ],
+    target: "p1",
+    preview: null,
+    events: [],
+    notifications: 0,
+  };
+  let now = 0;
+  const timers = [];
+  const cx = {
+    timer: { after: (delay, fn) => timers.push({ at: now + delay, fn }) },
+    notify: () => state.notifications++,
+  };
+  const advance = (ms) => {
+    now += ms;
+    for (let i = timers.length - 1; i >= 0; i--) {
+      if (timers[i].at <= now) timers.splice(i, 1)[0].fn(cx);
+    }
+  };
   const context = vm.createContext({});
   const synthetic = (values) =>
     new vm.SyntheticModule(
@@ -503,9 +524,10 @@ test("glass-pane renders distinct focused session indicator bar and tint", async
     h_flex: () => makeEl("h_flex"),
   });
   const herdr = synthetic({
-    panes: () => (currentPane ? [currentPane] : []),
-    props: () => (currentPane ? { pane: currentPane.pane } : {}),
-    run: () => {},
+    panes: () => state.panes,
+    props: () => ({ pane: state.target }),
+    run: (cmd, args) => state.events.push([cmd, args]),
+    shared: (key) => key === "workspace.previewPane" ? state.preview : null,
     home: () => "/Users/dev",
     layout: () => ({ id: "root", children: [] }),
     theme: () => ({
@@ -530,37 +552,81 @@ test("glass-pane renders distinct focused session indicator bar and tint", async
   const view = new GlassPane();
   view.init();
 
-  // Focused pane
-  currentPane = {
-    pane: "p1",
-    cwd: "/Users/dev/project",
-    title: "claude",
-    focused: true,
-    status: "idle",
-    program: { name: "Claude Code", agent: true, icon: "claude.svg", tint: true },
-  };
-  const focusedTree = view.render();
-  const focusedHead = findById(focusedTree, "pane-head-p1");
-  const focusBar = findById(focusedTree, "pane-focus-bar-p1");
-  assert.ok(focusBar, "Focused pane should render #pane-focus-bar-p1");
-  assert.equal(focusBar._bg, "#8ab8ff");
-  assert.equal(focusedHead._bg, "#8ab8ff1f");
-  assert.equal(focusedHead._borderColor, "#8ab8ff66");
+  return { state, view, cx, render: () => view.render(cx), advance, findById };
+}
 
-  // Unfocused pane
-  currentPane = {
-    pane: "p2",
-    cwd: "/Users/dev/other",
-    title: "zsh",
-    focused: false,
-    status: "idle",
-    program: { name: "zsh", shell: true, icon: "term.svg", tint: true },
-  };
-  const unfocusedTree = view.render();
-  const unfocusedHead = findById(unfocusedTree, "pane-head-p2");
-  const unfocusedBar = findById(unfocusedTree, "pane-focus-bar-p2");
-  assert.ok(unfocusedBar, "Unfocused pane should keep #pane-focus-bar-p2 in-place to avoid layout shift");
-  assert.equal(unfocusedBar._bg, "#ffffff1a");
-  assert.equal(unfocusedHead._bg, "#00000024");
-  assert.equal(unfocusedHead._borderColor, "#ffffff40");
+function paneText(node) {
+  return [...(node._text ?? []), ...(node._children ?? []).flatMap(paneText)];
+}
+
+test("glass-pane keeps distinct focused and unfocused indicators after focus flash", async () => {
+  const h = await glassPaneHarness();
+  h.render();
+  h.advance(600);
+  const focused = h.render();
+  assert.equal(h.findById(focused, "pane-focus-bar-p1")._bg, "#8ab8ff");
+  assert.equal(focused._bg, "#8ab8ff1f");
+  assert.equal(focused._borderColor, "#8ab8ff66");
+
+  h.state.target = "p2";
+  const unfocused = h.render();
+  assert.equal(h.findById(unfocused, "pane-focus-bar-p2")._bg, "#ffffff1a");
+  assert.equal(unfocused._bg, "#00000024");
+  assert.equal(unfocused._borderColor, "#ffffff40");
+});
+
+test("glass-pane highlights a matching hover preview without moving focus", async () => {
+  const h = await glassPaneHarness();
+  h.state.target = "p2";
+  h.state.preview = "p2";
+  const preview = h.render();
+  assert.equal(preview._bg, "#8ab8ff40");
+  assert.equal(preview._borderColor, "#8ab8ff");
+  assert.equal(h.findById(preview, "pane-focus-bar-p2")._bg, "#8ab8ff");
+  assert.deepEqual(h.state.events, []);
+  assert.equal(h.state.panes[0].focused, true);
+  h.state.preview = "p1";
+  assert.equal(h.render()._bg, "#00000024");
+  h.state.preview = null;
+  assert.equal(h.render()._borderColor, "#ffffff40");
+});
+
+test("glass-pane flashes a newly focused pane for 600ms without restarting on redraw", async () => {
+  const h = await glassPaneHarness();
+  assert.equal(h.render()._bg, "#8ab8ff40");
+  h.advance(599);
+  assert.equal(h.render()._bg, "#8ab8ff40");
+  h.advance(1);
+  assert.equal(h.render()._bg, "#8ab8ff1f");
+  assert.equal(h.state.notifications, 1);
+
+  h.state.panes[0].focused = false;
+  assert.equal(h.render()._bg, "#00000024");
+  h.state.panes[0].focused = true;
+  assert.equal(h.render()._bg, "#8ab8ff40");
+  h.advance(200);
+  h.state.panes[0].focused = false;
+  h.render();
+  h.state.panes[0].focused = true;
+  h.render();
+  h.advance(400);
+  assert.equal(h.render()._bg, "#8ab8ff40", "stale focus timer must not clear the newer flash");
+  assert.equal(h.state.notifications, 1, "stale timer must not redraw the window");
+  h.advance(200);
+  assert.equal(h.render()._bg, "#8ab8ff1f");
+  assert.equal(h.state.notifications, 2);
+});
+
+test("glass-pane shows custom names or stable pane IDs for split tabs", async () => {
+  const h = await glassPaneHarness();
+  const unnamed = h.render();
+  assert.ok(paneText(unnamed).includes("Claude Code"));
+  assert.ok(paneText(unnamed).includes("p1"));
+  h.state.panes[0].name = " API server ";
+  const named = h.render();
+  assert.ok(paneText(named).includes("API server"));
+  assert.equal(h.findById(named, "pane-label-p1"), null);
+  h.state.panes[0].name = "";
+  h.state.panes[1].tab = "another-tab";
+  assert.equal(h.findById(h.render(), "pane-label-p1"), null);
 });

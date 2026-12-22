@@ -1,11 +1,12 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { spaces, panes, run, openOverlay, theme, window, layout, settings } from "herdr";
+import { spaces, panes, focused, run, openOverlay, theme, window, layout, settings } from "herdr";
 
 const MARQUEE_TICK_MS = 33;
 const MARQUEE_SPEED_PX_PER_SEC = 28;
 const MARQUEE_PAUSE_MS = 1800;
 const MARQUEE_WHEEL_PAUSE_MS = 2500;
+const FOCUS_HISTORY_LIMIT = 100;
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -34,6 +35,8 @@ export function computeLightsPadding(root, sidebar, w, zoom = 1) {
 export default class Tabs extends View {
   init(_props, cx) {
     this.pressed = null;
+    this.focusHistory = [];
+    this.focusHistoryIndex = -1;
 
     // Ping-pong horizontal auto-scroll state when tab strip overflows
     this.viewportWidth = 0;
@@ -44,6 +47,44 @@ export default class Tabs extends View {
     this.isHoveringBar = false;
     this.lastScrollTickAt = 0;
     cx?.timer?.every?.(MARQUEE_TICK_MS, (tcx) => this.tickMarquee(tcx));
+  }
+
+  observeFocus(pane, livePanes) {
+    if (!pane || !livePanes.some((p) => p.pane === pane)) return;
+    if (this.focusHistory[this.focusHistoryIndex] === pane) return;
+    this.focusHistory = this.focusHistory.slice(0, this.focusHistoryIndex + 1);
+    this.focusHistory.push(pane);
+    if (this.focusHistory.length > FOCUS_HISTORY_LIMIT) this.focusHistory.shift();
+    this.focusHistoryIndex = this.focusHistory.length - 1;
+  }
+
+  focusDestination(direction, livePanes) {
+    const liveIds = new Set(livePanes.map((p) => p.pane));
+    const current = this.focusHistory[this.focusHistoryIndex];
+    for (let i = this.focusHistoryIndex + direction; i >= 0 && i < this.focusHistory.length; i += direction) {
+      const pane = this.focusHistory[i];
+      if (pane !== current && liveIds.has(pane)) return i;
+    }
+    return -1;
+  }
+
+  navigateFocus(direction, cx) {
+    const livePanes = panes();
+    this.observeFocus(focused()?.pane, livePanes);
+    const destination = this.focusDestination(direction, livePanes);
+    if (destination < 0) return;
+    const previous = this.focusHistoryIndex;
+    const target = this.focusHistory[destination];
+    // pane.focus applies synchronously; move the cursor before its redraw so replay is not appended.
+    this.focusHistoryIndex = destination;
+    try {
+      run("pane.focus", { pane: target });
+      if (focused()?.pane !== target) this.focusHistoryIndex = previous;
+    } catch (error) {
+      this.focusHistoryIndex = previous;
+      throw error;
+    }
+    cx?.notify?.();
   }
 
   getMaxScrollOffset() {
@@ -144,13 +185,27 @@ export default class Tabs extends View {
 
   render() {
     const t = theme();
+    const livePanes = panes();
+    this.observeFocus(focused()?.pane, livePanes);
     const space = spaces().find(p => p.active);
     const shown = space?.tabs ?? [];
     const stop = (_e, cx) => cx.stop_propagation();
     const button = (id, label, action) => div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
       .on_mouse_down("left", stop).on_click(action).child(label);
+    const historyButton = (direction, id, label, tooltip) => {
+      const enabled = this.focusDestination(direction, livePanes) >= 0;
+      return div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6)
+        .text_color(enabled ? t.muted : t.border).tooltip(tooltip)
+        .when(enabled, el => el.cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground)))
+        .on_mouse_down("left", stop)
+        .on_click((_e, cx) => {
+          cx.stop_propagation();
+          this.navigateFocus(direction, cx);
+        })
+        .child(label);
+    };
     const item = (c, i) => {
-      const program = panes().find(p => p.tab === c.id && p.program?.agent)?.program ?? panes().find(p => p.tab === c.id)?.program;
+      const program = livePanes.find(p => p.tab === c.id && p.program?.agent)?.program ?? livePanes.find(p => p.tab === c.id)?.program;
       const name = /^tb\d+$/.test(c.name) ? program?.name ?? "Terminal" : c.name;
       const tabNum = i + 1;
       const displayName = name === String(tabNum) || new RegExp(`^${tabNum}[.:\\s_-]`).test(name)
@@ -205,6 +260,8 @@ export default class Tabs extends View {
             .child(svg("mods/workspace-chrome/panel-left.svg").size(14))
         )
       )
+      .child(historyButton(-1, "focus-back", "←", "返回上一個 Pane"))
+      .child(historyButton(1, "focus-forward", "→", "前往下一個 Pane"))
       .child(
         h_flex()
           .id("tab-scroll")

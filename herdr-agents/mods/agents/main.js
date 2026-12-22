@@ -5,6 +5,17 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, setBadge, openOverlay, closeOverlay, props, window, layout } from "herdr";
 
+function teamWorker(terminal) {
+  const { owner, provider, model, role } = terminal.labels ?? {};
+  if (owner !== "control-plane" || !model || !role) return null;
+  const logo = { claude: "claude", codex: "codex", agy: "antigravity" }[provider];
+  if (typeof logo !== "string") return null;
+  const title = word => word.replace(/(^|-)[a-z]/g, c => c.toUpperCase());
+  const name = title(model) + " · " + title(role);
+  const tip = [name, terminal.report?.msg, terminal.name, terminal.address].filter(Boolean).join(" / ");
+  return { name, tip, icon: "custom-icons/" + logo + ".svg" };
+}
+
 function find(node, id) {
   if (node?.id === id) return node;
   for (const child of node?.children ?? []) {
@@ -70,10 +81,28 @@ export function subStats(subs, listed) {
     const st = kidStatus(s.t, listed);
     if (st === "working") working++;
     else if (st === "blocked") blocked++;
-    else idle++;
+    else if (st === "idle") idle++;
   }
   return { total, working, blocked, idle };
 }
+const STATUS_LABEL = { error: "失敗", working: "執行中", blocked: "待確認", done: "完成", idle: "閒置" };
+
+function statusBadge(t, status, compact = false) {
+  const label = STATUS_LABEL[status];
+  if (!label) return div();
+  const color = status === "error" ? t.blocked : t[status] ?? t.dim;
+  const symbol = status === "blocked" || status === "error"
+    ? div().w(12).flex().justify_center().font_bold().child("!")
+    : svg(`mods/workspace-chrome/${status === "working" ? "spinner" : status === "done" ? "check" : "clock"}.svg`)
+        .size(12).flex_none().text_color(color).when(status === "working", el => el.spin(900));
+  return h_flex().flex_none().h(18).gap(4).items_center().justify_center()
+    .text_size(11).font_medium().text_color(color)
+    .when(!compact, el => el.w(60))
+    .when(status === "blocked" && !compact, el => el.rounded(5).bg(color + "26"))
+    .child(symbol)
+    .when(!compact, el => el.child(label));
+}
+
 const SORTS = [
   { id: "priority", label: "Priority", icon: "clock" },
   { id: "grouped", label: "Grouped by space", icon: "layers" },
@@ -205,10 +234,11 @@ export default class Agents extends View {
     });
   }
 
-  subRow(t, s, shown, compact) {
+  subRow(t, s, shown) {
     const k = s.t;
-    const st = kidStatus(k, this.listed);
-    const pic = icon(k.program, 14, t.foreground);
+    const st = k.status === "error" ? "error" : kidStatus(k, this.listed);
+    const worker = teamWorker(k);
+    const pic = icon(worker ?? k.program, 14, t.foreground);
     const on = k.address === shown;
     return h_flex()
       .id(`sub-${k.address}`)
@@ -222,24 +252,45 @@ export default class Agents extends View {
       .text_size(12.5)
       .when(on, (el) => el.bg(t.raised))
       .hover((s) => s.bg(t.hover))
+      .when(Boolean(worker), el => el.tooltip(worker.tip))
       .on_click(() => this.peek(k.address))
       .children(s.lines.map(l => div().self_start().mt(-4).w(9).h(17).mr(4).flex_none()
         .when(Boolean(l), el => el.border_l(1.5).border_color(t.input))
         .when(l === "└" || l === "├", el => el.border_b(1.5).rounded_bl(6))))
       .when(Boolean(pic), el => el.child(div().mr(8).child(pic)))
-      .child(div().flex_1().truncate().text_color(on ? t.foreground : t.muted).child(k.name || k.template || k.program?.name || k.address))
-      .child(this.status(t, { status: st }, compact));
+      .child(div().flex_1().truncate().text_color(on ? t.foreground : t.muted).child(worker?.name || k.name || k.template || k.program?.name || k.address))
+      .child(statusBadge(t, st));
   }
 
-  // compact: a ! for blocked where a header already says "Needs you".
-  status(t, a, compact = false) {
-    const color = t[a.status] ?? t.dim;
-    if (a.status === "working") return svg("mods/workspace-chrome/spinner.svg").size(12).mx(1).flex_none().text_color(t.working).spin(900);
-    if (a.status === "blocked" && compact) return div().size(14).flex_none().rounded(4).bg(t.blocked + "26").text_size(10.5).font_bold().text_color(t.blocked).flex().items_center().justify_center().child("!");
-    if (a.status === "blocked") return div().flex_none().px(6).h(18).rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).flex().items_center().child("Needs you");
-    // Idle: a ring; done: a dot.
-    if (a.status === "idle") return div().size(7).mx(3).flex_none().rounded(4).border(1.5).border_color(t.idle ?? t.dim);
-    return div().size(7).mx(3).flex_none().rounded(4).bg(a.status === "done" ? color : t.dim + "00");
+  switchWorkspace(view) {
+    this.hovered = null;
+    if (shared("workspace.previewPane")) setShared("workspace.previewPane", null);
+    const activity = view === "agents";
+    run("layout.resize", { id: "agents", ...(activity ? { weight: 1 } : { px: 42 }) });
+    for (const id of ["spaces", "sessions"]) {
+      run(id === view ? "layout.show" : "layout.hide", { id });
+    }
+  }
+
+  navigation(t, active, collapsed, blocked) {
+    const options = [["spaces", "Workspace"], ["agents", "Activity"], ["sessions", "Sessions"]];
+    const current = options.findIndex(([id]) => id === active);
+    if (collapsed) {
+      const [next, title] = options[(current + 1) % options.length];
+      return h_flex().id("workspace-cycle").h(42).flex_none().justify_center().items_center()
+        .tooltip(`Switch to ${title}`).cursor_pointer().text_color(t.accent)
+        .on_click(() => this.switchWorkspace(next))
+        .child(svg("mods/workspace-chrome/layers.svg").size(16));
+    }
+    return h_flex().h(42).px(8).gap(3).flex_none().items_center()
+      .children(options.map(([id, label]) => h_flex().id(`workspace-view-${id}`)
+        .h(28).flex_1().min_w(0).gap(4).items_center().justify_center().rounded(6)
+        .text_size(11.5).font_medium().cursor_pointer()
+        .when(active === id, el => el.bg(t.selected).text_color(t.accent))
+        .when(active !== id, el => el.text_color(t.muted).hover(s => s.bg(t.hover)))
+        .on_click(() => this.switchWorkspace(id))
+        .child(div().truncate().child(label))
+        .when(id === "agents" && Boolean(blocked), el => el.child(div().size(6).rounded_full().bg(t.blocked)))));
   }
 
   render(cx) {
@@ -271,11 +322,20 @@ export default class Agents extends View {
     list = [...pinned, ...rest];
     setAgentOrder(list.map((a) => a.address));
 
+    // All three views publish the same keyboard order, even when Activity is not visible.
+    const root = props()?.workspaceNav ? layout() : null;
+    const view = root && ["spaces", "sessions"].find(id => {
+      const node = find(root, id);
+      return node && !node.hidden;
+    });
+    const nav = root && this.navigation(t, view || "agents", collapsed, this._lastDockBadge);
+    if (view) return v_flex().size_full().child(nav);
+
     const withKids = (a, i) => {
       const subs = collapsed ? [] : this.tree(all, a.address);
       const r = row(a, i, subs);
       if (this.folded.has(a.address)) return [r];
-      return [r, ...subs.map((s) => this.subRow(t, s, shown, byPriority))];
+      return [r, ...subs.map((s) => this.subRow(t, s, shown))];
     };
 
     // The fold chevron; folded or active, shows the count and working badge (e.g. ⚡ 2/3).
@@ -322,7 +382,14 @@ export default class Agents extends View {
     // agent's own title, never an automatic tab number unless two rows would
     // otherwise read the same.
     // Read the pane snapshot once: every host read copies the whole list into JS.
-    const leads = leadPanes(panes());
+    const snapshot = panes();
+    const leads = leadPanes(snapshot);
+    const splitTabs = new Set();
+    const visited = new Set();
+    for (const p of snapshot) {
+      if (visited.has(p.tab)) splitTabs.add(p.tab);
+      visited.add(p.tab);
+    }
     const tabLabels = new Map(spaces().flatMap(s => s.tabs).map(tab => [tab.id, title(tab, leads.get(tab.id))]));
     const labels = new Map(list.map(a => [a.address, tabLabels.get(a.tab) ?? (a.title || a.program?.name || "")]));
     const label = (a) => labels.get(a.address);
@@ -336,11 +403,11 @@ export default class Agents extends View {
     const row = (a, i, subs = []) => {
       const pic = icon(a.program, 16, t.foreground);
       const more = detail.get(a.address);
+      const location = [a.space_name, label(a), a.pane_name || a.pane].join(" / ");
       // An agent on another machine (`vps/t7`) says which.
       const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
       if (collapsed) {
-        const tipName = a.space_name || label(a) || `Agent ${i + 1}`;
-        const tip = `${tipName}${more ? ` · ${more}` : ""} (${a.status})`;
+        const tip = `${location} (${a.status})`;
         const cornerStatus = () => {
           if (a.status === "working") {
             return div()
@@ -418,16 +485,25 @@ export default class Agents extends View {
         .flex_none()
         .rounded(8)
         .items_center()
-        .gap(9)
+        .gap(5)
         .when(a.focused, (el) => el.bg(t.selected).border(1).border_color(t.border))
         .cursor_pointer()
         .hover((s) => s.bg(t.hover))
+        .tooltip(location)
         .on_hover((on, cx) => {
+          if (on && focused()?.tab === a.tab && !a.focused) {
+            cx.timer.after(120, () => {
+              if (this.hovered === a.address && focused()?.tab === a.tab) setShared("workspace.previewPane", a.pane);
+            });
+          } else if (shared("workspace.previewPane") === a.pane) setShared("workspace.previewPane", null);
           if (on) this.hovered = a.address;
           else if (this.hovered === a.address) this.hovered = null;
           cx.notify();
         })
-        .on_click(() => run("pane.focus", { pane: a.pane }))
+        .on_click(() => {
+          if (shared("workspace.previewPane")) setShared("workspace.previewPane", null);
+          run("pane.focus", { pane: a.pane });
+        })
         .when(Boolean(pic), el => el.child(div().id(`agent-fold-${a.address}`)
           .when(subs.length > 0, el => el.on_click((_e, cx) => {
             cx.stop_propagation();
@@ -437,11 +513,12 @@ export default class Agents extends View {
         .child(h_flex().flex_1().min_w(0).gap(5).items_center()
           .child(div().min_w(0).max_w(full && more ? 120 : 200).truncate().text_color(idle ? t.muted : t.foreground).child(name))
           .when(full && Boolean(more), el => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`\u00b7 ${more}`))))
+        .when(splitTabs.has(a.tab) && Boolean(a.pane_name), el => el.child(div().max_w(68).truncate().text_size(11).text_color(t.dim).child(a.pane_name)))
         .when(Boolean(machine), el => el.child(div().text_size(10).text_color(t.dim).child(machine)))
         .when(subs.length > 0, el => el.child(fold(a, subs)))
         .when(this.hovered === a.address, el => el.child(pin))
         .when(this.hovered !== a.address && Boolean(when), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(duration(now - when))))
-        .child(this.status(t, a, byPriority && !isPinned));
+        .child(statusBadge(t, a.status));
     };
 
     // Groups in list order: spaces (grouped) or priority sections. Agents of a
@@ -478,7 +555,7 @@ export default class Agents extends View {
         .when(byPriority || !open, (el) => el.child(div().text_color(t.dim).child(String(g.members.length))))
         .child(div().flex_1())
         .when(!open, (el) => el
-          .when(!byPriority && top && top !== "idle", (el) => el.child(this.status(t, { status: top }, true)))
+          .when(!byPriority && top && top !== "idle", (el) => el.child(statusBadge(t, top, true)))
           .child(svg("mods/workspace-chrome/chevron-right.svg").size(11).flex_none().text_color(t.dim)));
     };
     const rows = collapsed
@@ -491,6 +568,7 @@ export default class Agents extends View {
       .border_t(1)
       .border_color(t.border)
       .text_size(13)
+      .when(Boolean(nav), el => el.child(nav))
       .when(!collapsed, (el) =>
         el.child(
           h_flex()
@@ -508,7 +586,7 @@ export default class Agents extends View {
                 .text_size(11)
                 .text_color(t.dim)
                 .hover((s) => s.text_color(t.foreground))
-                .on_click(() => openOverlay({ mod: "agents", kind: "popup", width: 200, height: 140, props: { sortMenu: true } }))
+                .on_click(() => openOverlay({ mod: root ? "enhanced-agents" : "agents", kind: "popup", width: 200, height: 140, props: { sortMenu: true } }))
                 .tooltip(`Sort agents: ${sort.label}`)
                 .child(svg(`mods/workspace-chrome/${sort.icon}.svg`).size(14)),
             ),

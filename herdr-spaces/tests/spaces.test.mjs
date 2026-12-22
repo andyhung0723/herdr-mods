@@ -14,6 +14,8 @@ async function harness({ props: customProps = {}, exec: customExec = null, sideb
     ],
     machines: () => [],
     panes: () => [],
+    terminals: () => [],
+    focused: () => null,
     run: (cmd, args) => events.push(["run", cmd, args]),
     openOverlay: (spec) => events.push(["openOverlay", spec]),
     closeOverlay: (id) => events.push(["closeOverlay", id]),
@@ -91,6 +93,7 @@ async function harness({ props: customProps = {}, exec: customExec = null, sideb
   });
 
   const base = synthetic({
+    HoverCard: { new: () => proxy },
     v_flex: () => proxy,
     h_flex: () => proxy,
   });

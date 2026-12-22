@@ -1,11 +1,22 @@
 // Workspace spaces: stable colored avatars, worktrees under their checkout,
 // grouped by machine when more than one is known. After a space's name, the repo
-// its first terminal is in now, only where unusual: branch, ahead/behind. Agent state lives in the agents list, not here. Click to
+// its first terminal is in now, only where unusual: branch, ahead/behind. Click to
 // switch, right-click for its menu, drag to reorder.
 
 import { View, div, svg, image } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
-import { spaces, machines, panes, run, openOverlay, closeOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, props, appHome } from "herdr";
+import { v_flex, h_flex, HoverCard } from "gpui-base";
+import { spaces, machines, panes, terminals, focused, run, openOverlay, closeOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, props, appHome } from "herdr";
+
+function teamWorker(terminal) {
+  const { owner, provider, model, role } = terminal.labels ?? {};
+  if (owner !== "control-plane" || !model || !role) return null;
+  const logo = { claude: "claude", codex: "codex", agy: "antigravity" }[provider];
+  if (typeof logo !== "string") return null;
+  const title = word => word.replace(/(^|-)[a-z]/g, c => c.toUpperCase());
+  const name = title(model) + " · " + title(role);
+  const tip = [name, terminal.report?.msg, terminal.name, terminal.address].filter(Boolean).join(" / ");
+  return { name, tip, icon: "custom-icons/" + logo + ".svg" };
+}
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -78,8 +89,60 @@ export function glyph(status) {
   return status === "blocked" || status === "done" ? "●" : "·";
 }
 
+const STATUS_LABEL = { error: "失敗", working: "執行中", blocked: "待確認", done: "完成", idle: "閒置" };
+
+function statusBadge(t, status, compact = false) {
+  const label = STATUS_LABEL[status];
+  if (!label) return div();
+  const color = status === "error" ? t.blocked : t[status] ?? t.dim;
+  const symbol = status === "blocked" || status === "error"
+    ? div().w(12).flex().justify_center().font_bold().child("!")
+    : svg(`mods/workspace-chrome/${status === "working" ? "spinner" : status === "done" ? "check" : "clock"}.svg`)
+        .size(12).flex_none().text_color(color).when(status === "working", el => el.spin(900));
+  return h_flex().flex_none().h(18).gap(4).items_center().justify_center()
+    .text_size(11).font_medium().text_color(color)
+    .when(!compact, el => el.w(60))
+    .when(status === "blocked" && !compact, el => el.rounded(5).bg(color + "26"))
+    .child(symbol)
+    .when(!compact, el => el.child(label));
+}
+
 export function tone(t, status) {
   return t[status] ?? t.unknown;
+}
+
+// Only draw a Core snapshot when every leaf still matches exactly one live Pane.
+export function paneRects(root, members, width, height) {
+  const live = new Map(members.map(p => [p.pane, p]));
+  const rects = [];
+  function visit(node, x, y, w, h) {
+    if (!node || w < 18 || h < 16) return false;
+    if (node.type === "block") {
+      const pane = live.get(node.id);
+      if (!pane) return false;
+      live.delete(node.id);
+      rects.push({ pane, x, y, w, h });
+      return true;
+    }
+    if (node.type !== "row" && node.type !== "column") return false;
+    const children = node.children;
+    if (!Array.isArray(children) || !children.length) return false;
+    if (!children.every(c => Number.isFinite(c?.weight) && c.weight > 0)) return false;
+    const total = children.reduce((sum, c) => sum + c.weight, 0);
+    if (!Number.isFinite(total)) return false;
+    const row = node.type === "row";
+    let weight = 0, start = 0;
+    for (const child of children) {
+      weight += child.weight;
+      const end = Math.round((row ? w : h) * (weight / total));
+      const ok = row ? visit(child, x + start, y, end - start, h)
+        : visit(child, x, y + start, w, end - start);
+      if (!ok) return false;
+      start = end;
+    }
+    return true;
+  }
+  return visit(root, 0, 0, width, height) && !live.size ? rects : null;
 }
 
 export default class Spaces extends View {
@@ -93,6 +156,8 @@ export default class Spaces extends View {
       this.loadCustomIcons(cx);
       return;
     }
+    this.mapTicket = 0;
+    this.expansion = new Map(JSON.parse(localStorage.getItem("workspace.expansion") ?? "[]"));
     this.git = {}; // where() -> { name, branch, ahead, behind, repo, linked }, null: not a repo
     this.checked = {}; // where() -> when it was last looked at
     this.unsure = new Set(); // where()s git couldn't answer for (a machine away)
@@ -672,8 +737,8 @@ export default class Spaces extends View {
   }
 
   // Spaces in order, each worktree space moved under its main checkout's.
-  ordered() {
-    const sp = spaces(), ps = panes();
+  ordered(ps = panes()) {
+    const sp = spaces();
     const ready = (w) => this.shown.has(w.id) || where(w, ps) in this.git || Date.now() - (this.born[w.id] ??= Date.now()) > 1500;
     for (const w of sp) if (!this.shown.has(w.id) && ready(w)) this.shown.add(w.id);
     const list = sp.map((w, i) => ({ w, i, g: this.git[where(w, ps)] ?? null }));
@@ -711,10 +776,264 @@ export default class Spaces extends View {
     return out.filter(r => this.shown.has(r.w.id));
   }
 
+  setExpanded(key, expanded) {
+    if (this.expansion.get(key) === expanded) return;
+    this.expansion.set(key, expanded);
+    this.expansionDirty = true;
+  }
+
+  saveExpansion(sp) {
+    if (!this.expansionDirty) return;
+    const live = new Set();
+    for (const space of sp) {
+      live.add(`space:${space.id}`);
+      for (const tab of space.tabs) live.add(`tab:${tab.id}`);
+    }
+    // Remote IDs include a machine prefix and can disappear while disconnected.
+    for (const key of this.expansion.keys()) {
+      if (!key.includes("/") && !live.has(key)) this.expansion.delete(key);
+    }
+    localStorage.setItem("workspace.expansion", JSON.stringify([...this.expansion]));
+    this.expansionDirty = false;
+  }
+
+  workspaceIndex(ps) {
+    const byTab = new Map();
+    for (const p of ps) {
+      if (!byTab.has(p.tab)) byTab.set(p.tab, []);
+      byTab.get(p.tab).push(p);
+    }
+    const focus = focused();
+    const path = JSON.stringify([focus?.space, focus?.tab, focus?.pane]);
+    if (this.focusPath !== path && focus?.space) {
+      this.clearPreview();
+      this.focusPath = path;
+      this.setExpanded(`space:${focus.space}`, true);
+      if (focus.tab) this.setExpanded(`tab:${focus.tab}`, true);
+      const machine = spaces().find(s => s.id === focus.space)?.machine ?? null;
+      this.folded.delete(machine);
+    }
+    const attached = new Set(ps.map(p => p.terminal).filter(Boolean));
+    const children = new Map();
+    for (const term of terminals()) {
+      if (!term.parent || term.state !== "live" || attached.has(term.address)) continue;
+      if (!children.has(term.parent)) children.set(term.parent, []);
+      children.get(term.parent).push(term);
+    }
+    return { byTab, focus, children };
+  }
+
+  disclosure(id, open, toggle, t) {
+    return div().id(id).size(18).flex_none().flex().items_center().justify_center()
+      .rounded(4).cursor_pointer().hover(s => s.bg(t.hover))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_mouse_up("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        toggle();
+        cx.notify();
+      })
+      .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(11).text_color(t.dim));
+  }
+
+  requestMap(tab, machine, on, cx) {
+    if (!on) {
+      if (this.mapHover === tab) this.mapHover = null;
+      return;
+    }
+    this.mapHover = tab;
+    const ticket = ++this.mapTicket;
+    cx.timer.after(180, cx => {
+      if (ticket !== this.mapTicket || this.mapHover !== tab) return;
+      this.mapSnapshot = { tab, pending: true };
+      cx.notify();
+      cx.spawn(async cx => {
+        let root = null;
+        try {
+          const args = [`${appHome()}/mods/enhanced-spaces/pane_map.py`, tab];
+          if (machine) args.push(machine);
+          const result = await exec("python3", args, { timeout: 3200 });
+          if (result.code === 0) root = JSON.parse(result.stdout);
+        } catch {
+          // A disconnected machine or an older Core still has a usable pane list.
+        }
+        if (ticket !== this.mapTicket) return;
+        this.mapSnapshot = { tab, root };
+        cx.notify();
+      });
+    });
+  }
+
+  mapTile(t, rect, selected, visible) {
+    const { pane: p, x, y, w, h } = rect;
+    const title = p.program?.name || p.mod || p.title || "Terminal";
+    const detail = p.name || p.title || title;
+    const active = p.pane === selected;
+    return v_flex().id(`map-pane-${p.pane}`).absolute().left(x + 2).top(y + 2)
+      .w(w - 4).h(h - 4).rounded(5).overflow_hidden().items_center().justify_center()
+      .border(1).border_color(active ? t.accent : t.border).bg(active ? t.selected : t.surface)
+      .gap(4).cursor_pointer().hover(s => s.bg(t.hover).border_color(t.accent))
+      .tooltip([title, detail, p.pane, STATUS_LABEL[p.status]].filter(Boolean).join(" · "))
+      .on_hover((on, cx) => this.previewPane(p, on && visible && !active, cx))
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        this.focusPane(p);
+      })
+      .when(h >= 61 && w >= 40 && Boolean(p.program?.icon), el => el.child(p.program.tint
+        ? svg(p.program.icon).size(16).text_color(t.foreground)
+        : image(p.program.icon).w(16).h(16)))
+      .when(w >= 54 && h >= 26, el => el.child(h_flex().items_center().gap(5).max_w(w - 12)
+        .when(Boolean(p.status), row => row.child(statusBadge(t, p.status, true)))
+        .child(div().min_w(0).truncate().text_size(12).text_color(active ? t.accent : t.foreground).child(title))))
+      .when(w >= 54 && h >= 46 && detail !== title, el => el.child(div().max_w(w - 12).truncate().text_size(10).text_color(t.muted).child(detail)))
+      .when(w < 54 || h < 26, el => el.child(div().size(6).rounded_full().bg(t[p.status] ?? t.accent)));
+  }
+
+  mapCard(t, trigger, w, tab, label, members, focus) {
+    const snapshot = this.mapSnapshot;
+    const pending = snapshot?.tab !== tab.id || snapshot.pending;
+    const rects = !pending && paneRects(snapshot.root, members, 336, 180);
+    const visible = w.active && tab.active && !tab.zoomed;
+    const body = v_flex().w(360).p(12).gap(8).rounded(10).border(1).border_color(t.border)
+      .bg(t.popover).shadow_lg().text_color(t.foreground).text_size(12)
+      .child(h_flex().items_center().gap(8)
+        .child(div().flex_1().min_w(0).truncate().font_medium().child(`${w.name} / ${label}`))
+        .child(div().text_color(t.dim).child(`${members.length} panes`)))
+      .child(div().relative().w(336).h(180)
+        .when(Boolean(rects), el => el.children(rects.map(rect => this.mapTile(t, rect, focus?.pane, visible))))
+        .when(!rects, el => el.flex().items_center().justify_center().text_color(t.dim)
+          .child(pending ? "讀取分割配置…" : "無法確認位置，請展開分頁選擇 Pane")));
+    return HoverCard.new(`pane-map-${tab.id}`).open_delay(350).close_delay(320)
+      .anchor("top_left")
+      .trigger(trigger.on_hover((on, cx) => this.requestMap(tab.id, w.machine, on, cx)))
+      .content(body);
+  }
+
+  previewPane(p, on, cx) {
+    if (!on) {
+      if (this.preview === p.pane) this.clearPreview();
+      return;
+    }
+    this.preview = p.pane;
+    cx.timer.after(120, () => {
+      if (this.preview === p.pane && focused()?.tab === p.tab) setShared("workspace.previewPane", p.pane);
+    });
+  }
+
+  focusPane(p) {
+    this.clearPreview();
+    if (panes().some(live => live.pane === p.pane && live.tab === p.tab)) {
+      run("pane.focus", { pane: p.pane });
+    }
+  }
+
+  workspaceRows(r, t, index) {
+    const { w } = r;
+    const spaceKey = `space:${w.id}`;
+    if (w.active && !this.expansion.has(spaceKey)) this.setExpanded(spaceKey, true);
+    const expanded = this.expansion.get(spaceKey) ?? false;
+    const rows = [this.row(r, t, this.disclosure(`expand-space-${w.id}`, expanded,
+      () => this.setExpanded(spaceKey, !expanded), t))];
+    if (!expanded) return rows;
+    for (const tab of w.tabs) {
+      const members = index.byTab.get(tab.id) ?? [];
+      const selected = w.active && tab.active;
+      const first = members[0];
+      const title = tab.named ? tab.name : first?.name || first?.title || first?.program?.name || tab.name;
+      const label = title === String(tab.index) ? "Tab" : title;
+      const path = `${w.name} / ${tab.index}  ${label}`;
+      if (members.length === 1) {
+        rows.push(this.paneRow(t, first, selected, index.focus, path, label));
+        this.appendChildren(rows, t, index, first.terminal, 48);
+        continue;
+      }
+
+      const tabKey = `tab:${tab.id}`;
+      const split = members.length > 1;
+      if (split && !this.expansion.has(tabKey)) this.setExpanded(tabKey, true);
+      const open = split && this.expansion.get(tabKey);
+      const trigger = h_flex().id(`workspace-tab-${tab.id}`).h(28).flex_none().pl(22).pr(8)
+        .gap(5).items_center().rounded(6).cursor_pointer().text_size(12).font_medium()
+        .text_color(selected ? t.accent : t.muted).hover(s => s.bg(t.hover))
+        .when(!split, el => el.tooltip(path))
+        .on_click(() => {
+          if (split) this.setExpanded(tabKey, true);
+          run("tab.select", { id: tab.id });
+        })
+        .when(split, el => el.child(this.disclosure(`expand-tab-${tab.id}`, open, () => this.setExpanded(tabKey, !open), t)))
+        .child(svg("mods/workspace-chrome/layers.svg").size(13).flex_none())
+        .child(div().flex_1().min_w(0).truncate().child(label))
+        .when(tab.zoomed, el => el.child(div().text_size(10).child("Zoom")))
+        .when(split, el => el.child(div().text_color(t.dim).text_size(11).child(String(members.length))))
+        .when(!open && Boolean(tab.status), el => el.child(statusBadge(t, tab.status)));
+      rows.push(split ? this.mapCard(t, trigger, w, tab, `${tab.index}  ${label}`, members, index.focus) : trigger);
+      if (open) {
+        for (const p of members) {
+          rows.push(this.paneRow(t, p, selected && !tab.zoomed, index.focus, path));
+          this.appendChildren(rows, t, index, p.terminal, 66);
+        }
+      }
+    }
+    return rows;
+  }
+
+  appendChildren(rows, t, index, parent, indent) {
+    for (const child of index.children.get(parent) ?? []) {
+      const worker = teamWorker(child);
+      const name = worker?.name || child.name || child.template || child.program?.name || child.address;
+      const status = child.status;
+      rows.push(h_flex().id(`workspace-child-${child.address}`).h(26).flex_none()
+        .pl(indent).pr(8).gap(5).items_center().rounded(6).cursor_pointer()
+        .text_size(12).text_color(t.muted).hover(s => s.bg(t.hover))
+        .when(index.focus?.shown === child.address, el => el.bg(t.selected).text_color(t.foreground))
+        .tooltip(worker?.tip ?? `${name} / ${child.address}`)
+        .on_click(() => { this.clearPreview(); run("terminal.peek", { terminal: child.address }); })
+        .child(div().child("↳"))
+        .when(Boolean(worker), el => el.child(image(worker.icon).w(14).h(14).flex_none()))
+        .child(div().flex_1().min_w(0).truncate().child(name))
+        .when(Boolean(STATUS_LABEL[status]), el => el.child(statusBadge(t, status, !worker))));
+      this.appendChildren(rows, t, index, child.address, indent + 14);
+    }
+  }
+
+  paneRow(t, p, visible, focus, path, tabTitle = null) {
+    const program = p.program;
+    const name = program?.name || p.mod || "Terminal";
+    const title = tabTitle || p.name || p.title || name;
+    const selected = p.pane === focus?.pane;
+    const tip = [path, p.name || name, p.pane, STATUS_LABEL[p.status]].filter(Boolean).join(" / ");
+    return h_flex().id(`workspace-pane-${p.pane}`).relative().h(31).flex_none()
+      .pl(tabTitle ? 30 : 48).pr(8).items_center().gap(7).rounded(6).text_size(13).cursor_pointer()
+      .when(selected, el => el.bg(t.selected).text_color(t.foreground).font_medium()
+        .child(div().absolute().left(3).top(6).h(19).w(3).rounded(2).bg(t.accent)))
+      .when(!selected, el => el.text_color(t.foreground).hover(s => s.bg(t.hover)))
+      .tooltip(tip)
+      .on_hover((on, cx) => this.previewPane(p, on && visible && !selected, cx))
+      .on_click(() => this.focusPane(p))
+      .child(program?.icon && !program.tint
+        ? image(program.icon).w(16).h(16).flex_none()
+        : svg(program?.icon || "mods/workspace-chrome/terminal.svg").size(16).flex_none().text_color(t.muted))
+      .child(div().flex_1().min_w(0).truncate().child(title))
+      .when(Boolean(p.status), el => el.child(statusBadge(t, p.status)));
+  }
+
+  close() {
+    this.clearPreview();
+  }
+
+  clearPreview() {
+    const previous = this.preview;
+    this.preview = null;
+    if (previous && shared("workspace.previewPane") === previous) setShared("workspace.previewPane", null);
+  }
+
   // The rows, under a header per machine once one isn't this computer.
   grouped(t, collapsed) {
-    const rows = this.ordered();
-    const draw = (r) => (collapsed ? this.compact(r, t) : this.row(r, t));
+    const ps = panes();
+    const rows = this.ordered(ps);
+    const index = props()?.workspaceTree && !collapsed ? this.workspaceIndex(ps) : null;
+    if (!index || (this.preview && !ps.some(p => p.pane === this.preview))) this.clearPreview();
+    const draw = (r) => index ? this.workspaceRows(r, t, index) : [collapsed ? this.compact(r, t) : this.row(r, t)];
     const remote = [...new Set([...rows.map(r => r.w.machine).filter(Boolean), ...this.machines.map(m => m.name), ...Object.keys(this.reconnecting)])].sort();
     const loading = m => {
       const layout = machines().find(k => k.name === m)?.layout;
@@ -722,7 +1041,7 @@ export default class Spaces extends View {
         || spaces().some(s => (s.machine ?? null) === m && !this.shown.has(s.id));
     };
     const loadingRow = m => div().id(`machine-loading-${m ?? "local"}`).h(28).flex_none().px(8).text_size(12).text_color(t.dim).child(collapsed ? "…" : "Loading…");
-    if (!remote.length) return loading(null) && !rows.length ? [loadingRow(null)] : rows.map(draw);
+    if (!remote.length) return loading(null) && !rows.length ? [loadingRow(null)] : rows.flatMap(draw);
     const machineNames = [null, ...remote];
     return machineNames.flatMap((m) => {
       const mine = rows.filter((r) => (r.w.machine ?? null) === m);
@@ -763,7 +1082,7 @@ export default class Spaces extends View {
         .on_click(() => run("space.new", { machine: m ?? "" }))
         .child(svg("mods/workspace-chrome/plus.svg").size(12)).when(!collapsed, el => el.child("New space there"));
       if (!collapsed && rebuilt) return [head];
-      return [head, ...(folded ? [] : mine.length ? mine.map(draw) : [loading(m) ? loadingRow(m) : empty])];
+      return [head, ...(folded ? [] : mine.length ? mine.flatMap(draw) : [loading(m) ? loadingRow(m) : empty])];
     });
   }
 
@@ -789,7 +1108,7 @@ export default class Spaces extends View {
       .when(g.behind > 0, (el) => el.child(div().flex_none().text_color(t.ansi1).child(`\u2193${g.behind}`)));
   }
 
-  row({ w, i, g, tree }, t) {
+  row({ w, i, g, tree }, t, toggle = null) {
     const on = w.active;
     const fromIndex = this.pressed === null ? -1 : spaces().findIndex(s => s.id === this.pressed);
     const colors = shared("space.colors") ?? {};
@@ -805,7 +1124,7 @@ export default class Spaces extends View {
       .flex_none()
       .justify_center()
       .rounded(8)
-      .when(on, (el) => el.bg(t.selected).border(1).border_color(t.border))
+      .when(on && !toggle, (el) => el.bg(t.selected).border(1).border_color(t.border))
       .when(!on, (el) => el.hover((s) => s.bg(t.hover)))
       .when(this.pressed === w.id && this.over !== w.id, (el) => el.opacity(0.5))
       .when(this.pressed !== null && this.over === w.id && this.pressed !== w.id, (el) => el.child(
@@ -839,8 +1158,9 @@ export default class Spaces extends View {
       .on_mouse_down("right", () => this.menu(w))
       .child(
         h_flex()
-          .gap(9)
+          .gap(toggle ? 5 : 9)
           .items_center()
+          .when(Boolean(toggle), el => el.child(toggle))
           .when(Boolean(tree), el => el.pl(22).child(svg("mods/workspace-chrome/branch.svg").size(13).text_color(t.dim)))
           .when(!tree, el => el.child(
             div()
@@ -854,8 +1174,9 @@ export default class Spaces extends View {
               })
               .child(this.renderAvatar(iconEntry, fill))
           ))
-          .child(div().flex_shrink(0).max_w(150).truncate().text_color(t.foreground).child(w.name))
-          .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1()),
+          .child(div().min_w(0).max_w(150).truncate().text_color(on ? t.accent : t.foreground).font_semibold().child(w.name))
+          .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1())
+          .when(Boolean(toggle) && w.status === "blocked" && !this.expansion.get(`space:${w.id}`), el => el.child(statusBadge(t, w.status))),
       );
   }
 
@@ -920,6 +1241,8 @@ export default class Spaces extends View {
       changed = true;
     }
     if (changed) setShared("space.colors", kept);
+    const rows = this.grouped(t, collapsed);
+    this.saveExpansion(sp);
     return v_flex().size_full().min_h(0).text_size(13)
       .child(
         h_flex()
@@ -957,7 +1280,7 @@ export default class Spaces extends View {
           .overflow_y_scrollbar()
           .mode("always")
           .on_mouse_up("left", (_e, cx) => { this.pressed = null; cx.notify(); })
-          .children(this.grouped(t, collapsed))
+          .children(rows)
       );
   }
 }
