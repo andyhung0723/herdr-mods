@@ -18,7 +18,11 @@
   - 聚焦於 **Google Antigravity** 終端：展開顯示 Model 名稱（如 `Gemini 3.8 Flash`）、5 小時剩餘配額（`5h 87%`）、7 天剩餘配額（`7d 82%`）；兩側以小 Badge 顯示 Claude 與 Codex。
   - **一般終端／Neutral 模式**：三者以對齊的小膠囊徽章並列顯示，資訊一目了然。
 - **即時數據無縫同步**：
-  - Claude Code：直接讀取 session 寫出的 `/tmp/claude-statusline-input.json`（<1ms 無阻塞），並具備 `~/.claude.json` fallback。
+  - Claude Code：讀取 session 寫出的 `/tmp/claude-statusline-input.json`，並具備 `.claude.json` fallback。
+    - 這個檔案由所有 session 共用，所以會各自記住最後一次的內容，再用終端機的 PID 對照 `<帳號>/sessions/<pid>.json`，只顯示目前聚焦的 session。
+    - Herdr 重開後，還沒回報過的 session 只顯示路徑和帳號配額，下次有動作才會出現模型和 Context。
+    - 聚焦在其他程式時，Claude 徽章沿用上一個看過的 session。已過重置時間的配額不顯示。
+    - 閒置的 session 會重寫舊的配額，同一個重置週期內取較大的值。
   - Codex：即時讀取 `~/.codex/config.toml` 與 RPC/SQLite 統計。
   - Antigravity：即時讀取 `~/.gemini/antigravity-cli/settings.json` 與 usage limit 探測。
 - **快捷交互**：

@@ -33,6 +33,7 @@ export default class WorkspaceStatus extends View {
     // Poll AI Agent Status (Claude, Codex, Antigravity) every 3 seconds
     cx.timer.every(3000, (tcx) => this.pollAgentStatus(tcx));
     this.pollAgentStatus(cx);
+    cx.timer.every(300, (tcx) => this.followFocus(tcx));
 
     // Poll Input Method (IME) state every 300ms
     this.ime = { badge: "ABC", name: "ABC", isChinese: false };
@@ -159,9 +160,11 @@ export default class WorkspaceStatus extends View {
   async pollAgentStatus(cx) {
     if (this.agentPolling) return this._agentPollPromise;
     this.agentPolling = true;
+    const claudeTerminal = this.viewedClaudeTerminal();
+    this.polledClaudeTerminal = claudeTerminal;
     this._agentPollPromise = (async () => {
       try {
-        const data = await collectAllAgentsStatus();
+        const data = await collectAllAgentsStatus({ claudeTerminal });
         this.agentStatus = data;
         cx?.notify?.();
       } catch {
@@ -171,6 +174,21 @@ export default class WorkspaceStatus extends View {
       }
     })();
     return this._agentPollPromise;
+  }
+
+  // The last viewed Claude terminal; kept while something else is focused so the
+  // compact badge doesn't jump between accounts.
+  viewedClaudeTerminal() {
+    const { currentAgent, activeKind } = this.resolveCurrentSessionAgent();
+    if (activeKind === "claude") {
+      const f = focused();
+      this.claudeTerminal = f?.shown ?? f?.terminal ?? currentAgent?.address ?? null;
+    }
+    return this.claudeTerminal ?? null;
+  }
+
+  async followFocus(cx) {
+    if (this.viewedClaudeTerminal() !== this.polledClaudeTerminal) await this.pollAgentStatus(cx);
   }
 
   openQuotasDashboard() {

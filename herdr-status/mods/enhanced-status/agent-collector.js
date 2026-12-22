@@ -5,6 +5,10 @@ let codexCache = { data: null, timestamp: 0 };
 let agyCache = { data: null, timestamp: 0 };
 const CACHE_TTL_MS = 30_000;
 
+const STATUSLINE_PATH = "/tmp/claude-statusline-input.json";
+const CORE_TERMINALS = ".local/state/herdr-core/default/terminals.json";
+const CLAUDE_ACCOUNTS = [".claude-work", ".claude"];
+
 export function formatTimeRemaining(isoOrTimestamp) {
   if (!isoOrTimestamp) return null;
   const target =
@@ -304,27 +308,100 @@ function mergeSubagents(parsedItems, probeItems) {
   return Array.from(merged.values());
 }
 
-export async function getLiveClaudeStatus() {
-  const h = home();
-  let liveJson = null;
-
-  // 1. Fast read from Claude Code statusline output (written live during sessions)
+async function readJson(path) {
   try {
-    const raw = await readTextFile("/tmp/claude-statusline-input.json").catch(() => null);
-    if (raw) {
-      liveJson = JSON.parse(raw);
-    }
-  } catch {}
+    return JSON.parse(await readTextFile(path));
+  } catch {
+    return null;
+  }
+}
+
+const accountOf = (transcriptPath) => transcriptPath?.split("/projects/")[0];
+
+// Idle sessions keep rewriting the numbers from their last request. Usage only
+// grows until the window resets, so the higher one is the newer one.
+function latestLimit(known, next) {
+  if (!known || !next) return next ?? known;
+  if (known.resets_at !== next.resets_at) return known.resets_at > next.resets_at ? known : next;
+  return known.used_percentage > next.used_percentage ? known : next;
+}
+
+// Every Claude session overwrites the same statusline file, so keep the last
+// report of each one. Lives on globalThis to survive a mod reload.
+async function rememberStatusline() {
+  const seen = (globalThis.enhancedStatusClaude ??= { latest: null, sessions: new Map(), limits: new Map() });
+  const live = await readJson(STATUSLINE_PATH);
+  if (!live) return seen;
+  seen.latest = live;
+  if (live.session_id) seen.sessions.set(live.session_id, live);
+  if (live.rate_limits && live.transcript_path) {
+    const account = accountOf(live.transcript_path);
+    const known = seen.limits.get(account);
+    seen.limits.set(account, {
+      five_hour: latestLimit(known?.five_hour, live.rate_limits.five_hour),
+      seven_day: latestLimit(known?.seven_day, live.rate_limits.seven_day),
+    });
+  }
+  return seen;
+}
+
+// Claude Code records the session each process is running in <account>/sessions/<pid>.json.
+async function findClaudeSession(terminal, h) {
+  const core = await readJson(`${h}/${CORE_TERMINALS}`);
+  const pid = Object.values(core?.terminals ?? {}).find((t) => t.address === terminal && t.state === "live")?.foreground?.pid;
+  if (!pid) return null;
+  for (const name of CLAUDE_ACCOUNTS) {
+    const account = `${h}/${name}`;
+    const session = await readJson(`${account}/sessions/${pid}.json`);
+    if (session?.pid === pid && session.sessionId) return { account, id: session.sessionId, cwd: session.cwd };
+  }
+  return null;
+}
+
+function currentLimit(limit) {
+  const percent = limit?.used_percentage ?? limit?.utilization;
+  const resetsAt = limit?.resets_at ?? null;
+  const resetMs = typeof resetsAt === "number" ? resetsAt * 1000 : Date.parse(resetsAt);
+  if (typeof percent !== "number" || resetMs <= Date.now()) return { percent: null, resetsAt: null };
+  return { percent: Math.round(percent), resetsAt };
+}
+
+function claudeLimits(limits) {
+  const fiveHour = currentLimit(limits?.five_hour);
+  return {
+    fiveHourPercent: fiveHour.percent,
+    sevenDayPercent: currentLimit(limits?.seven_day).percent,
+    fiveHourResetsAt: fiveHour.resetsAt,
+    timeRemaining: formatTimeRemaining(fiveHour.resetsAt),
+  };
+}
+
+async function cachedClaudeLimits(session, h) {
+  const paths = CLAUDE_ACCOUNTS.map((name) => `${h}/${name}`)
+    .filter((account) => !session || account === session.account)
+    .map((account) => `${account}/.claude.json`);
+  // The default account may keep its config next to its folder instead of inside
+  if (!session || session.account === `${h}/.claude`) paths.push(`${h}/.claude.json`);
+  const configs = await Promise.all(paths.map(readJson));
+  const [latest] = configs
+    .map((config) => config?.cachedUsageUtilization)
+    .filter(Boolean)
+    .sort((a, b) => (b.fetchedAtMs ?? 0) - (a.fetchedAtMs ?? 0));
+  return latest?.utilization ?? (configs.some(Boolean) ? {} : null);
+}
+
+export async function getLiveClaudeStatus(terminal = null) {
+  const h = home();
+  const seen = await rememberStatusline();
+  const session = terminal ? await findClaudeSession(terminal, h) : null;
+  const liveJson = session ? seen.sessions.get(session.id) : seen.latest;
 
   if (liveJson) {
     const modelDisplay = liveJson.model?.display_name || liveJson.model?.id || "Claude";
     const effortLevel = liveJson.effort?.level || "";
     const ctxPercent = liveJson.context_window?.used_percentage ?? null;
     const ctxTokens = liveJson.context_window?.total_input_tokens ?? 0;
-    const rateLimits = liveJson.rate_limits || {};
-    const fiveHourPercent = rateLimits.five_hour?.used_percentage ?? null;
-    const sevenDayPercent = rateLimits.seven_day?.used_percentage ?? null;
-    const fiveHourResetsAt = rateLimits.five_hour?.resets_at ?? null;
+    const limits = seen.limits.get(accountOf(liveJson.transcript_path)) ?? liveJson.rate_limits;
     const costUsd = liveJson.cost?.total_cost_usd;
     const formattedCost = typeof costUsd === "number" ? `$${costUsd.toFixed(2)}` : null;
     const agentCwd = liveJson.cwd || liveJson.workspace?.current_dir || null;
@@ -348,10 +425,7 @@ export async function getLiveClaudeStatus() {
       effort: effortLevel,
       contextPercent: ctxPercent,
       contextTokens: ctxTokens,
-      fiveHourPercent: fiveHourPercent,
-      sevenDayPercent: sevenDayPercent,
-      fiveHourResetsAt: fiveHourResetsAt,
-      timeRemaining: formatTimeRemaining(fiveHourResetsAt),
+      ...claudeLimits(limits),
       cost: formattedCost,
       cwd: agentCwd,
       subagents: {
@@ -365,40 +439,22 @@ export async function getLiveClaudeStatus() {
     };
   }
 
-  // 2. Fallback: read ~/.claude.json
-  const candidates = [
-    `${h}/.claude-work/.claude.json`,
-    `${h}/.claude.json`,
-    `${h}/.claude/.claude.json`,
-  ];
-
-  for (const path of candidates) {
-    try {
-      const raw = await readTextFile(path).catch(() => null);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        const u = parsed.cachedUsageUtilization?.utilization ?? {};
-        const fiveHour = typeof u.five_hour?.utilization === "number" ? Math.round(u.five_hour.utilization) : null;
-        const sevenDay = typeof u.seven_day?.utilization === "number" ? Math.round(u.seven_day.utilization) : null;
-        const fiveHourResetsAt = u.five_hour?.resets_at ?? null;
-
-        return {
-          id: "claude",
-          name: "Claude Code",
-          model: "Claude 3.7",
-          effort: "",
-          contextPercent: null,
-          contextTokens: 0,
-          fiveHourPercent: fiveHour,
-          sevenDayPercent: sevenDay,
-          fiveHourResetsAt: fiveHourResetsAt,
-          timeRemaining: formatTimeRemaining(fiveHourResetsAt),
-          cost: null,
-          source: "cached-config",
-          available: true,
-        };
-      }
-    } catch {}
+  // Nothing reported yet: only the account's quota and the session's path are known
+  const limits = (session && seen.limits.get(session.account)) ?? (await cachedClaudeLimits(session, h));
+  if (limits) {
+    return {
+      id: "claude",
+      name: "Claude Code",
+      model: "Claude",
+      effort: "",
+      contextPercent: null,
+      contextTokens: 0,
+      ...claudeLimits(limits),
+      cost: null,
+      cwd: session?.cwd ?? null,
+      source: "cached-config",
+      available: true,
+    };
   }
 
   return {
@@ -622,9 +678,9 @@ export async function getLiveAntigravityStatus() {
   return result;
 }
 
-export async function collectAllAgentsStatus() {
+export async function collectAllAgentsStatus({ claudeTerminal = null } = {}) {
   const [claude, codex, antigravity] = await Promise.all([
-    getLiveClaudeStatus().catch(() => ({ id: "claude", available: false })),
+    getLiveClaudeStatus(claudeTerminal).catch(() => ({ id: "claude", available: false })),
     getLiveCodexStatus().catch(() => ({ id: "codex", available: false })),
     getLiveAntigravityStatus().catch(() => ({ id: "antigravity", available: false })),
   ]);

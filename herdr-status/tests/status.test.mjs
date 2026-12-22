@@ -237,6 +237,7 @@ async function harness({
     collector: collector.namespace,
     cx,
     events,
+    setFile: (path, content) => (defaultFiles[path] = content),
   };
 }
 
@@ -876,4 +877,125 @@ test("status bar auto-scrolls ping-pong when overflowing, pauses on hover, suppo
   viewport._onSizeChange({ width: 700, height: 28 }, cx);
   assert.equal(view.getMaxScrollOffset(), 0);
   assert.equal(view.scrollOffset, 0, "Should reset scrollOffset when content fits");
+});
+
+const CORE_TERMINALS = "/Users/dev/.local/state/herdr-core/default/terminals.json";
+const inHours = (n) => Math.floor(Date.now() / 1000) + n * 3600;
+
+function statusline(account, session, { model, ctx, fiveHour, resetsAt = inHours(2) }) {
+  return JSON.stringify({
+    session_id: session,
+    transcript_path: `/Users/dev/${account}/projects/x/${session}.jsonl`,
+    cwd: `/Users/dev/${session}`,
+    model: { display_name: model },
+    context_window: { used_percentage: ctx, total_input_tokens: 1000 },
+    rate_limits: { five_hour: { used_percentage: fiveHour, resets_at: resetsAt } },
+  });
+}
+
+async function sessionsHarness() {
+  const focus = { pane: "p1", terminal: "t1", agent: null, cwd: "/Users/dev" };
+  const files = {
+    [CORE_TERMINALS]: JSON.stringify({
+      terminals: {
+        a: { address: "t1", state: "live", foreground: { pid: 11 } },
+        b: { address: "t2", state: "live", foreground: { pid: 22 } },
+        c: { address: "t3", state: "live", foreground: { pid: 33 } },
+      },
+    }),
+    "/Users/dev/.claude-work/sessions/11.json": JSON.stringify({ pid: 11, sessionId: "work-a", cwd: "/Users/dev/work-a" }),
+    "/Users/dev/.claude/sessions/22.json": JSON.stringify({ pid: 22, sessionId: "home-b", cwd: "/Users/dev/home-b" }),
+    "/Users/dev/.claude-work/sessions/33.json": JSON.stringify({ pid: 33, sessionId: "work-c", cwd: "/Users/dev/work-c" }),
+  };
+  const panes = [{ pane: "p1", app: "claude-code", title: "Claude Code", focused: true, program: { name: "claude" } }];
+  const { View, cx, setFile } = await harness({ focused: focus, panes, files });
+  const view = new View();
+  view.init({}, cx);
+  await view.pollAgentStatus(cx);
+  const write = async (...args) => {
+    setFile("/tmp/claude-statusline-input.json", statusline(...args));
+    await view.pollAgentStatus(cx);
+  };
+  const look = async (terminal) => {
+    focus.terminal = terminal;
+    await view.followFocus(cx);
+    return view.agentStatus.claude;
+  };
+  return { view, cx, panes, write, look, setFile };
+}
+
+test("Claude pill stays on the focused session when another session writes the shared statusline", async () => {
+  const { write, look } = await sessionsHarness();
+  await write(".claude-work", "work-a", { model: "Opus", ctx: 40, fiveHour: 30 });
+  await write(".claude", "home-b", { model: "Sonnet", ctx: 70, fiveHour: 4 });
+
+  const work = await look("t1");
+  assert.deepEqual(
+    [work.model, work.contextPercent, work.fiveHourPercent, work.cwd],
+    ["Opus", 40, 30, "/Users/dev/work-a"],
+  );
+  const personal = await look("t2");
+  assert.deepEqual(
+    [personal.model, personal.contextPercent, personal.fiveHourPercent, personal.cwd],
+    ["Sonnet", 70, 4, "/Users/dev/home-b"],
+  );
+});
+
+test("Claude session that has not reported yet shows its own path and account quota only", async () => {
+  const { write, look } = await sessionsHarness();
+  await write(".claude-work", "work-a", { model: "Opus", ctx: 40, fiveHour: 30 });
+  await write(".claude", "home-b", { model: "Sonnet", ctx: 70, fiveHour: 4 });
+
+  const quiet = await look("t3");
+  assert.deepEqual(
+    [quiet.model, quiet.contextPercent, quiet.fiveHourPercent, quiet.cwd],
+    ["Claude", null, 30, "/Users/dev/work-c"],
+  );
+});
+
+test("Claude quota is shared by the account", async () => {
+  const { write, look } = await sessionsHarness();
+  await write(".claude-work", "work-a", { model: "Opus", ctx: 40, fiveHour: 30 });
+  await write(".claude-work", "work-c", { model: "Opus", ctx: 10, fiveHour: 35 });
+  assert.equal((await look("t1")).fiveHourPercent, 35);
+  assert.equal((await look("t1")).contextPercent, 40);
+});
+
+test("Claude quota is hidden once its window has reset", async () => {
+  const { write, look } = await sessionsHarness();
+  await write(".claude-work", "work-a", { model: "Opus", ctx: 40, fiveHour: 90, resetsAt: inHours(-1) });
+  const claude = await look("t1");
+  assert.deepEqual([claude.fiveHourPercent, claude.contextPercent], [null, 40]);
+});
+
+test("Claude badge keeps the last viewed session while a shell is focused", async () => {
+  const { view, cx, panes, write, look } = await sessionsHarness();
+  await write(".claude-work", "work-a", { model: "Opus", ctx: 40, fiveHour: 30 });
+  await look("t1");
+  panes[0] = { pane: "p1", focused: true, program: { name: "zsh", shell: true } };
+  await look("t9");
+  await write(".claude", "home-b", { model: "Sonnet", ctx: 70, fiveHour: 4 });
+  assert.equal(view.agentStatus.claude.fiveHourPercent, 30);
+});
+
+test("an idle Claude session rewriting old numbers does not lower the account quota", async () => {
+  const { write, look } = await sessionsHarness();
+  const resetsAt = inHours(2);
+  await write(".claude-work", "work-a", { model: "Opus", ctx: 40, fiveHour: 7, resetsAt });
+  await write(".claude-work", "work-c", { model: "Opus", ctx: 16, fiveHour: 2, resetsAt });
+  assert.equal((await look("t3")).fiveHourPercent, 7);
+  assert.equal((await look("t3")).contextPercent, 16);
+
+  await write(".claude-work", "work-a", { model: "Opus", ctx: 41, fiveHour: 1, resetsAt: inHours(6) });
+  assert.equal((await look("t3")).fiveHourPercent, 1);
+});
+
+test("cached Claude quota comes from the account's most recently fetched config", async () => {
+  const { look, setFile } = await sessionsHarness();
+  const cached = (fetchedAtMs, utilization) =>
+    JSON.stringify({ cachedUsageUtilization: { fetchedAtMs, utilization: { five_hour: { utilization, resets_at: new Date(Date.now() + 3_600_000).toISOString() } } } });
+  setFile("/Users/dev/.claude.json", cached(1000, 88));
+  setFile("/Users/dev/.claude/.claude.json", cached(2000, 6));
+  setFile("/Users/dev/.claude-work/.claude.json", cached(3000, 50));
+  assert.equal((await look("t2")).fiveHourPercent, 6);
 });
