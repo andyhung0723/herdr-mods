@@ -30,6 +30,10 @@ async function harness(overrides = {}) {
     agents: () => [],
     terminals: () => [],
     focused: () => ({ pane: "p1", cwd: "/repo" }),
+    hc: async (args) => {
+      events.push(["hc", args]);
+      return { code: 0, stdout: "", stderr: "" };
+    },
     exec: async (cmd, args) => {
       events.push(["exec", cmd, args]);
       if (cmd === "python3") {
@@ -53,6 +57,23 @@ async function harness(overrides = {}) {
         }
         if (args.includes("pr-diff")) {
           return { code: 0, stdout: JSON.stringify({ ok: true, diff: "+ export function processVideo() {}" }) };
+        }
+        if (args.includes("pr-comments")) {
+          return {
+            code: 0,
+            stdout: JSON.stringify({
+              ok: true,
+              pr: "7",
+              threads: [
+                {
+                  isResolved: false,
+                  path: "src/video.js",
+                  line: 42,
+                  comments: [{ author: "reviewer", body: "Handle empty stream safely" }],
+                },
+              ],
+            }),
+          };
         }
       }
       if (args.includes("rev-parse") && args.includes("--show-toplevel")) {
@@ -117,6 +138,11 @@ async function harness(overrides = {}) {
   await gitMod.link((name) => ({ "herdr": herdr }[name]));
   await gitMod.evaluate();
 
+  const dispatchCode = await readFile(new URL("../mods/enhanced-git/agent_dispatch.js", import.meta.url), "utf8");
+  const dispatchMod = new vm.SourceTextModule(dispatchCode, { context });
+  await dispatchMod.link((name) => ({ "herdr": herdr }[name]));
+  await dispatchMod.evaluate();
+
   const element = new Proxy({}, { get: () => () => element });
   const kit = synthetic({
     View: class {},
@@ -139,6 +165,7 @@ async function harness(overrides = {}) {
     "gpui-kit": kit,
     "gpui-base": base,
     "./git.js": gitMod,
+    "./agent_dispatch.js": dispatchMod,
   }[name]));
   await mainMod.evaluate();
 
@@ -149,7 +176,7 @@ async function harness(overrides = {}) {
     timer: { every: () => {} },
   };
 
-  return { git: gitMod.namespace, View: mainMod.namespace.default, cx, events };
+  return { git: gitMod.namespace, dispatch: dispatchMod.namespace, View: mainMod.namespace.default, cx, events };
 }
 
 test("parseBranchHeader parses branch and ahead/behind info", async () => {
@@ -523,6 +550,78 @@ test("resolveLocation reads terminal cwd for Claude TUI pane instead of falling 
 
   const loc = git.resolveLocation();
   assert.equal(loc.cwd, "/Users/dev/workspace/sample-repo");
+});
+
+test("inline diff annotations queue notes and dispatch directly via hc send", async () => {
+  const { View, cx, events } = await harness({
+    agents: () => [
+      { address: "t1", app: "claude", program: { name: "Claude", key: "claude" }, space: "s1", focused: true },
+      { address: "t2", app: "codex", program: { name: "Codex", key: "codex" }, space: "s1", focused: false },
+    ],
+    focused: () => ({ pane: "p1", space: "s1", agent: "t1", cwd: "/repo" }),
+  });
+
+  const view = new View();
+  view.init({ role: "panel" }, cx);
+  view.selectedFile = "src/app.js";
+  view.selectedIsStaged = false;
+  view.setDiffLines([
+    "@@ -10,3 +10,4 @@",
+    " const x = 1;",
+    "-const y = 2;",
+    "+const y = 3;",
+    "+const z = 4;",
+  ]);
+
+  const targetRow = view.diffRows.find((r) => r.kind === "+" && r.number === 11);
+  assert.ok(targetRow);
+  view.startAnnotation(targetRow, cx);
+  assert.ok(view.annotatingRow);
+  view.annotationDraft = "Avoid magic number 3, extract a named constant";
+  view.saveAnnotation(cx);
+
+  assert.equal(view.reviewComments.size, 1);
+  assert.equal(view.annotatingRow, null);
+
+  // Cycle target agent from Claude -> Codex
+  view.cycleTargetAgent(cx);
+  assert.equal(view.targetAgentAddress, "t2");
+
+  const res = await view.sendReviewCommentsToAgent(cx);
+  assert.equal(res.ok, true);
+  assert.equal(res.delivered, "agent");
+  assert.equal(view.reviewComments.size, 0);
+
+  const hcCall = events.find((e) => e[0] === "hc");
+  assert.ok(hcCall);
+  assert.equal(hcCall[1][0], "send");
+  assert.equal(hcCall[1][1], "t2");
+  assert.match(hcCall[1][2], /src\/app\.js:11/);
+  assert.match(hcCall[1][2], /Avoid magic number 3/);
+});
+
+test("fixPrCommentsWithAgent fetches unresolved review threads and dispatches to active agent", async () => {
+  const { View, cx, events } = await harness({
+    agents: () => [
+      { address: "t9", app: "claude", program: { name: "Claude", key: "claude" }, space: "s1", focused: true },
+    ],
+    focused: () => ({ pane: "p1", space: "s1", agent: "t9", cwd: "/repo" }),
+  });
+
+  const view = new View();
+  view.init({ role: "panel", mode: "github" }, cx);
+  await view.fixPrCommentsWithAgent(
+    { number: 7, title: "Refactor video pipeline", headRefName: "feat/video" },
+    cx
+  );
+
+  const hcCall = events.find((e) => e[0] === "hc");
+  assert.ok(hcCall);
+  assert.equal(hcCall[1][0], "send");
+  assert.equal(hcCall[1][1], "t9");
+  assert.match(hcCall[1][2], /src\/video\.js:42/);
+  assert.match(hcCall[1][2], /Handle empty stream safely/);
+  assert.match(view.githubAgentPrompt, /Sent PR #7/);
 });
 
 

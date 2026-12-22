@@ -13,6 +13,12 @@ import {
   getGitRefs, gitCheckout, gitStashApply, gitStashDrop,
   parseRefBadge,
 } from "./git.js";
+import {
+  resolveAvailableAgents,
+  sendPromptToAgent,
+  formatDiffReviewPrompt,
+  formatPrCommentsPrompt,
+} from "./agent_dispatch.js";
 
 const OVERLAY_KEY = "enhanced-git.open-overlay";
 const ICON_BASE = "mods/enhanced-git";
@@ -33,21 +39,30 @@ const TRACK_COLORS = [
 function parseDiffRows(lines) {
   let oldNum = 0;
   let newNum = 0;
-  return (lines || []).map((line) => {
+  let currentHunk = "";
+  return (lines || []).map((line, rowIndex) => {
     const match = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(line);
     if (match) {
       oldNum = Number(match[1]);
       newNum = Number(match[2]);
-      return { kind: "@", text: line };
+      currentHunk = line;
+      return { rowIndex, kind: "@", hunkHeader: currentHunk, text: line };
     }
     const kind = line[0];
-    if (kind === "-") return { kind: "-", number: oldNum++, text: line.slice(1) || " " };
-    if (kind === "+") return { kind: "+", number: newNum++, text: line.slice(1) || " " };
+    if (kind === "-") {
+      const number = oldNum++;
+      return { rowIndex, kind: "-", number, hunkHeader: currentHunk, text: line.slice(1) || " " };
+    }
+    if (kind === "+") {
+      const number = newNum++;
+      return { rowIndex, kind: "+", number, hunkHeader: currentHunk, text: line.slice(1) || " " };
+    }
     if (kind === " ") {
       oldNum++;
-      return { kind: " ", number: newNum++, text: line.slice(1) || " " };
+      const number = newNum++;
+      return { rowIndex, kind: " ", number, hunkHeader: currentHunk, text: line.slice(1) || " " };
     }
-    return { kind: "", text: line };
+    return { rowIndex, kind: "", hunkHeader: currentHunk, text: line };
   });
 }
 
@@ -100,6 +115,27 @@ export default class EnhancedGit extends View {
       cx.notify();
     });
     this.input.on?.("blur", (_e, cx) => {
+      this.typing = false;
+      cx.notify();
+    });
+
+    // Inline diff review annotations & agent dispatch state
+    this.reviewComments = new Map();
+    this.annotatingRow = null;
+    this.annotationDraft = "";
+    this.targetAgentAddress = null;
+    this.dispatchingReview = false;
+    this.annotationInput = InputState.new({ placeholder: "Add review note for Agent (Enter to save)…" });
+    this.annotationInput.on("change", (_e, cx) => {
+      this.annotationDraft = this.annotationInput.value();
+      cx.notify();
+    });
+    this.annotationInput.on("submit", (_e, cx) => this.saveAnnotation(cx));
+    this.annotationInput.on?.("focus", (_e, cx) => {
+      this.typing = true;
+      cx.notify();
+    });
+    this.annotationInput.on?.("blur", (_e, cx) => {
       this.typing = false;
       cx.notify();
     });
@@ -719,16 +755,161 @@ export default class EnhancedGit extends View {
     cx?.notify?.();
   }
 
-  copyGithubText(text, label, cx) {
-    if (typeof cx?.write_to_clipboard === "function") {
-      cx.write_to_clipboard(text);
-    } else if (typeof this.asyncCx?.write_to_clipboard === "function") {
-      this.asyncCx.write_to_clipboard(text);
-    } else {
-      exec("sh", ["-c", `printf "%s" "$1" | pbcopy`, "_", text]).catch(() => {});
-    }
-    this.githubAgentPrompt = `Copied ${label} to clipboard`;
+  getTargetAgent() {
+    return resolveAvailableAgents(this.targetAgentAddress);
+  }
+
+  cycleTargetAgent(cx) {
+    const { candidates, selected } = this.getTargetAgent();
+    if (candidates.length <= 1) return;
+    const idx = selected ? candidates.findIndex((c) => c.address === selected.address) : -1;
+    const next = candidates[(idx + 1) % candidates.length];
+    this.targetAgentAddress = next?.address || null;
     cx?.notify?.();
+  }
+
+  commentKeyFor(file, staged, row) {
+    return `${file || ""}::${staged ? "staged" : "unstaged"}::${row.kind}:${row.number ?? row.rowIndex}`;
+  }
+
+  extractHunkContext(rows, rowIndex) {
+    if (!Array.isArray(rows) || rowIndex == null) return "";
+    const start = Math.max(0, rowIndex - 2);
+    const end = Math.min(rows.length, rowIndex + 3);
+    const out = [];
+    for (let i = start; i < end; i++) {
+      const r = rows[i];
+      if (!r) continue;
+      if (r.kind === "@") {
+        out.push(r.text);
+      } else if (r.kind === "+" || r.kind === "-" || r.kind === " ") {
+        const marker = i === rowIndex ? " // <-- note" : "";
+        out.push(`${r.kind}${r.text}${marker}`);
+      }
+    }
+    return out.join("\n");
+  }
+
+  startAnnotation(row, cx) {
+    if (!this.selectedFile || !row || row.kind === "@" || row.kind === "") return;
+    const key = this.commentKeyFor(this.selectedFile, this.selectedIsStaged, row);
+    const existing = this.reviewComments.get(key);
+    this.annotatingRow = {
+      key,
+      file: this.selectedFile,
+      staged: this.selectedIsStaged,
+      rowIndex: row.rowIndex,
+      kind: row.kind,
+      line: row.number ?? null,
+      lineText: row.text || "",
+      hunkContext: this.extractHunkContext(this.diffRows, row.rowIndex),
+    };
+    this.annotationDraft = existing?.body || "";
+    this.annotationInput.set_value?.(this.annotationDraft);
+    cx?.notify?.();
+  }
+
+  cancelAnnotation(cx) {
+    this.annotatingRow = null;
+    this.annotationDraft = "";
+    this.annotationInput.set_value?.("");
+    cx?.notify?.();
+  }
+
+  saveAnnotation(cx) {
+    if (!this.annotatingRow) return;
+    const body = (this.annotationDraft || this.annotationInput.value?.() || "").trim();
+    const { key, file, staged, kind, line, lineText, hunkContext } = this.annotatingRow;
+    if (!body) {
+      this.reviewComments.delete(key);
+    } else {
+      this.reviewComments.set(key, {
+        id: key,
+        file,
+        staged,
+        kind,
+        line,
+        lineText,
+        hunkContext,
+        body,
+      });
+    }
+    this.annotatingRow = null;
+    this.annotationDraft = "";
+    this.annotationInput.set_value?.("");
+    cx?.notify?.();
+  }
+
+  removeAnnotation(key, cx) {
+    this.reviewComments.delete(key);
+    if (this.annotatingRow?.key === key) {
+      this.annotatingRow = null;
+      this.annotationDraft = "";
+      this.annotationInput.set_value?.("");
+    }
+    cx?.notify?.();
+  }
+
+  clearAnnotations(cx) {
+    this.reviewComments.clear();
+    this.annotatingRow = null;
+    this.annotationDraft = "";
+    this.annotationInput.set_value?.("");
+    cx?.notify?.();
+  }
+
+  async sendReviewCommentsToAgent(cx) {
+    const comments = Array.from(this.reviewComments.values());
+    if (comments.length === 0 || this.dispatchingReview) return { ok: false, delivered: "none" };
+    const prompt = formatDiffReviewPrompt(comments, {
+      repoRoot: this.repoRoot(),
+      branch: this.status?.branch || "",
+    });
+    this.dispatchingReview = true;
+    cx?.notify?.();
+    try {
+      const { selected } = this.getTargetAgent();
+      const res = await sendPromptToAgent(prompt, {
+        targetAddress: selected?.address || this.targetAgentAddress,
+        fallbackCopy: true,
+        cx: cx || this.asyncCx,
+      });
+      if (res.delivered === "agent") {
+        this.note = `Sent ${comments.length} review ${comments.length === 1 ? "note" : "notes"} → ${res.target?.shortLabel || "Agent"}`;
+        this.reviewComments.clear();
+        this.annotatingRow = null;
+      } else if (res.delivered === "clipboard") {
+        this.note = `Copied ${comments.length} review ${comments.length === 1 ? "note" : "notes"} to clipboard (no active Agent)`;
+      } else {
+        this.error = res.error || "Failed to send review notes";
+      }
+      return res;
+    } finally {
+      this.dispatchingReview = false;
+      cx?.notify?.();
+    }
+  }
+
+  async dispatchGithubPrompt(prompt, label, cx) {
+    const { selected } = this.getTargetAgent();
+    const res = await sendPromptToAgent(prompt, {
+      targetAddress: selected?.address || this.targetAgentAddress,
+      fallbackCopy: true,
+      cx: cx || this.asyncCx,
+    });
+    if (res.delivered === "agent") {
+      this.githubAgentPrompt = `Sent ${label} → ${res.target?.shortLabel || "Agent"}`;
+    } else if (res.delivered === "clipboard") {
+      this.githubAgentPrompt = `Copied ${label} to clipboard (no active Agent)`;
+    } else {
+      this.githubError = res.error || `Failed to dispatch ${label}`;
+    }
+    cx?.notify?.();
+    return res;
+  }
+
+  copyGithubText(text, label, cx) {
+    return this.dispatchGithubPrompt(text, label, cx);
   }
 
   reviewPrWithAgent(pr, cx) {
@@ -747,9 +928,38 @@ export default class EnhancedGit extends View {
             `Please review Pull Request #${pr.number}: "${pr.title}" (branch: ${pr.headRefName}) from ${pr.author?.login}.\n` +
             `Check for potential bugs, security concerns, test coverage, and code quality.${diffSnippet}`;
 
-          this.copyGithubText(prompt, `PR #${pr.number} Review Prompt`, scx);
+          await this.dispatchGithubPrompt(prompt, `PR #${pr.number} Review`, scx);
         } catch (e) {
           this.githubError = `Failed to prepare PR review: ${e.message}`;
+        } finally {
+          this.githubInflightAction = null;
+          scx.notify();
+          resolve();
+        }
+      });
+    });
+  }
+
+  fixPrCommentsWithAgent(pr, cx) {
+    this.githubInflightAction = `pr-comments-${pr.number}`;
+    cx?.notify?.();
+
+    const spawnCx = cx?.spawn ? cx : this.asyncCx;
+    if (!spawnCx?.spawn) return Promise.resolve();
+
+    return new Promise((resolve) => {
+      spawnCx.spawn(async (scx) => {
+        try {
+          const data = await this.runGithubProbe(["--action", "pr-comments", "--pr", String(pr.number)]);
+          const threads = data.threads || [];
+          if (threads.length === 0) {
+            this.githubAgentPrompt = `PR #${pr.number} has no unresolved review threads`;
+          } else {
+            const prompt = formatPrCommentsPrompt(pr, threads);
+            await this.dispatchGithubPrompt(prompt, `PR #${pr.number} (${threads.length} unresolved comments)`, scx);
+          }
+        } catch (e) {
+          this.githubError = `Failed to fetch PR comments: ${e.message}`;
         } finally {
           this.githubInflightAction = null;
           scx.notify();
@@ -775,7 +985,7 @@ export default class EnhancedGit extends View {
             `GitHub Actions workflow "${run.workflowName || run.name}" failed on branch "${run.headBranch}" (Run ID: ${run.databaseId}).\n` +
             `Here is the failed log output:${failedLog}\n\nPlease analyze the root cause and fix the failing code.`;
 
-          this.copyGithubText(prompt, `CI Fix Prompt (#${run.databaseId})`, scx);
+          await this.dispatchGithubPrompt(prompt, `CI Fix (#${run.databaseId})`, scx);
         } catch (e) {
           this.githubError = `Failed to get failed CI log: ${e.message}`;
         } finally {
@@ -793,7 +1003,7 @@ export default class EnhancedGit extends View {
       `URL: ${issue.url}\n` +
       `Please create an appropriate feature/fix branch, implement the required changes, and verify with tests.`;
 
-    this.copyGithubText(prompt, `Issue #${issue.number} Task Prompt`, cx);
+    return this.dispatchGithubPrompt(prompt, `Issue #${issue.number}`, cx);
   }
 
   openOverlayDialog() {
@@ -820,7 +1030,7 @@ export default class EnhancedGit extends View {
     }
   }
 
-  renderDiffRow(row, t) {
+  renderDiffRow(row, t, opts = {}) {
     if (row.kind === "@") {
       return div()
         .w_full()
@@ -836,7 +1046,19 @@ export default class EnhancedGit extends View {
     }
     const isAdd = row.kind === "+";
     const isDel = row.kind === "-";
-    const bg = isAdd ? t.ansi2 + "1c" : isDel ? t.ansi1 + "1c" : "transparent";
+    const annotatable = Boolean(opts.annotatable && this.selectedFile && (isAdd || isDel || row.kind === " "));
+    const key = annotatable ? this.commentKeyFor(this.selectedFile, this.selectedIsStaged, row) : null;
+    const hasNote = Boolean(key && this.reviewComments.has(key));
+    const isActiveNote = Boolean(key && this.annotatingRow?.key === key);
+    const bg = isActiveNote
+      ? t.accent + "28"
+      : hasNote
+      ? t.accent + "18"
+      : isAdd
+      ? t.ansi2 + "1c"
+      : isDel
+      ? t.ansi1 + "1c"
+      : "transparent";
     const color = isAdd ? t.ansi2 : isDel ? t.ansi1 : t.foreground;
 
     return h_flex()
@@ -844,8 +1066,26 @@ export default class EnhancedGit extends View {
       .h(20)
       .flex_none()
       .px(8)
-      .gap(8)
+      .gap(6)
+      .items_center()
       .when(bg !== "transparent", (el) => el.bg(bg))
+      .when(annotatable, (el) =>
+        el
+          .cursor_pointer()
+          .hover((s) => s.bg(t.hover + "66"))
+          .on_click((_e, cx) => this.startAnnotation(row, cx))
+      )
+      .when(annotatable, (el) =>
+        el.child(
+          div()
+            .w(12)
+            .flex_none()
+            .text_size(10)
+            .font_bold()
+            .text_color(hasNote || isActiveNote ? t.accent : t.dim)
+            .child(hasNote ? "●" : isActiveNote ? "✎" : "+")
+        )
+      )
       .child(
         div()
           .w(28)
@@ -867,14 +1107,14 @@ export default class EnhancedGit extends View {
       );
   }
 
-  renderDiffViewport(listId, rows, t) {
+  renderDiffViewport(listId, rows, t, opts = {}) {
     if (typeof v_virtual_list === "function" && rows.length > 40) {
       return v_virtual_list(
         listId,
         rows.length,
         20,
         (i) => String(i),
-        (range) => rows.slice(range.start, range.end).map((r) => this.renderDiffRow(r, t))
+        (range) => rows.slice(range.start, range.end).map((r) => this.renderDiffRow(r, t, opts))
       ).size_full();
     }
     return v_flex()
@@ -882,7 +1122,137 @@ export default class EnhancedGit extends View {
       .size_full()
       .min_h(0)
       .overflow_y_scrollbar()
-      .children(rows.map((r) => this.renderDiffRow(r, t)));
+      .children(rows.map((r) => this.renderDiffRow(r, t, opts)));
+  }
+
+  renderAnnotationDock(t) {
+    const comments = Array.from(this.reviewComments.values());
+    if (!this.annotatingRow && comments.length === 0) return null;
+
+    return v_flex()
+      .flex_none()
+      .border_t(1)
+      .border_color(t.border)
+      .bg(t.raised)
+      .px(8)
+      .py(6)
+      .gap(6)
+      .when(Boolean(this.annotatingRow), (el) => {
+        const a = this.annotatingRow;
+        const loc = a.line ? `${a.file}:${a.line}` : a.file;
+        return el.child(
+          v_flex()
+            .gap(4)
+            .child(
+              h_flex()
+                .items_center()
+                .justify_between()
+                .gap(6)
+                .child(
+                  div()
+                    .text_size(10.5)
+                    .font_bold()
+                    .text_color(t.accent)
+                    .truncate()
+                    .child(`Note on ${loc}`)
+                )
+                .child(
+                  div()
+                    .text_size(10)
+                    .text_color(t.dim)
+                    .truncate()
+                    .child(a.lineText.trim().slice(0, 60))
+                )
+            )
+            .child(
+              h_flex()
+                .gap(6)
+                .items_center()
+                .child(
+                  div()
+                    .id("git-annotation-input")
+                    .flex_1()
+                    .min_w(0)
+                    .h(26)
+                    .px(8)
+                    .flex()
+                    .items_center()
+                    .rounded(5)
+                    .bg(t.surface)
+                    .border_1()
+                    .border_color(t.accent)
+                    .child(Input.new(this.annotationInput))
+                )
+                .child(
+                  div()
+                    .px(8)
+                    .py(4)
+                    .rounded(5)
+                    .cursor_pointer()
+                    .bg(t.accent)
+                    .text_size(10.5)
+                    .font_medium()
+                    .text_color(t.solid_foreground || "#181825")
+                    .on_click((_e, cx) => this.saveAnnotation(cx))
+                    .child("Save")
+                )
+                .child(
+                  div()
+                    .px(6)
+                    .py(4)
+                    .rounded(5)
+                    .cursor_pointer()
+                    .bg(t.surface)
+                    .text_size(10.5)
+                    .text_color(t.muted)
+                    .on_click((_e, cx) => this.cancelAnnotation(cx))
+                    .child("Cancel")
+                )
+            )
+        );
+      })
+      .when(!this.annotatingRow && comments.length > 0, (el) =>
+        el.child(
+          v_flex()
+            .gap(3)
+            .max_h(88)
+            .overflow_y_scrollbar()
+            .children(
+              comments.map((c) => {
+                const loc = c.line ? `${c.file}:${c.line}` : c.file;
+                return h_flex()
+                  .items_center()
+                  .justify_between()
+                  .gap(6)
+                  .px(6)
+                  .py(3)
+                  .rounded(4)
+                  .bg(t.surface)
+                  .child(
+                    h_flex()
+                      .flex_1()
+                      .min_w(0)
+                      .gap(6)
+                      .items_center()
+                      .child(div().text_size(10.5).font_bold().text_color(t.accent).flex_none().child(loc))
+                      .child(div().flex_1().min_w(0).text_size(10.5).text_color(t.foreground).truncate().child(c.body))
+                  )
+                  .child(
+                    div()
+                      .size(16)
+                      .flex()
+                      .items_center()
+                      .justify_center()
+                      .cursor_pointer()
+                      .text_color(t.dim)
+                      .hover((s) => s.text_color(t.ansi1))
+                      .on_click((_e, cx) => this.removeAnnotation(c.id, cx))
+                      .child(icon("x", 10))
+                  );
+              })
+            )
+        )
+      );
   }
 
   // --- View: Changes Tab (Fork Working Copy Style) ---
@@ -1104,6 +1474,8 @@ export default class EnhancedGit extends View {
               .bg(t.raised)
               .child(
                 div()
+                  .flex_1()
+                  .min_w(0)
                   .text_size(11)
                   .font_medium()
                   .text_color(t.foreground)
@@ -1116,13 +1488,72 @@ export default class EnhancedGit extends View {
                       : "Working tree clean"
                   )
               )
+              .child(
+                (() => {
+                  const { candidates, selected } = this.getTargetAgent();
+                  const count = this.reviewComments.size;
+                  return h_flex()
+                    .flex_none()
+                    .gap(5)
+                    .items_center()
+                    .when(Boolean(selected), (el) =>
+                      el.child(
+                        div()
+                          .px(6)
+                          .py(2)
+                          .rounded(4)
+                          .bg(t.surface)
+                          .text_size(10)
+                          .text_color(t.muted)
+                          .when(candidates.length > 1, (b) =>
+                            b
+                              .cursor_pointer()
+                              .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                              .on_click((_e, cx) => this.cycleTargetAgent(cx))
+                          )
+                          .child(`→ ${selected.shortLabel}`)
+                      )
+                    )
+                    .when(count > 0, (el) =>
+                      el
+                        .child(
+                          h_flex()
+                            .px(7)
+                            .py(2)
+                            .gap(4)
+                            .items_center()
+                            .rounded(4)
+                            .cursor_pointer()
+                            .bg(t.accent)
+                            .text_size(10.5)
+                            .font_medium()
+                            .text_color(t.solid_foreground || "#181825")
+                            .on_click((_e, cx) => this.sendReviewCommentsToAgent(cx))
+                            .child(this.dispatchingReview ? "Sending…" : `Send ${count} ${count === 1 ? "note" : "notes"}`)
+                        )
+                        .child(
+                          div()
+                            .px(5)
+                            .py(2)
+                            .rounded(4)
+                            .cursor_pointer()
+                            .bg(t.surface)
+                            .text_size(10)
+                            .text_color(t.dim)
+                            .hover((s) => s.text_color(t.foreground))
+                            .on_click((_e, cx) => this.clearAnnotations(cx))
+                            .child("Clear")
+                        )
+                    );
+                })()
+              )
           )
           .child(
             this.selectedFile
               ? div()
                   .flex_1()
                   .min_h(0)
-                  .child(this.renderDiffViewport("git-changes-diff", this.diffRows, t))
+                  .child(this.renderDiffViewport("git-changes-diff", this.diffRows, t, { annotatable: true }))
               : v_flex()
                   .flex_1()
                   .min_h(0)
@@ -1142,6 +1573,9 @@ export default class EnhancedGit extends View {
                       .text_color(t.dim)
                       .child(canCommit ? "Click any file above" : "No uncommitted changes")
                   )
+          )
+          .when(Boolean(this.annotatingRow) || this.reviewComments.size > 0, (el) =>
+            el.child(this.renderAnnotationDock(t))
           )
       )
       .when(Boolean(this.note), (el) =>
@@ -2300,7 +2734,7 @@ export default class EnhancedGit extends View {
                     .font_medium()
                     .text_color(t.foreground)
                     .truncate()
-                    .child(`${this.githubAgentPrompt} — paste into Agent terminal`)
+                    .child(this.githubAgentPrompt)
                 )
             )
             .child(
@@ -2489,6 +2923,26 @@ export default class EnhancedGit extends View {
                         .on_click((_e, cx) => this.reviewPrWithAgent(pr, cx))
                         .child(isInflight ? icon("spinner", 11).spin(900) : icon("sparkles", 11).text_color(t.accent))
                         .child("Review")
+                    )
+                    .child(
+                      h_flex()
+                        .px(6)
+                        .py(2)
+                        .gap(4)
+                        .items_center()
+                        .rounded(4)
+                        .cursor_pointer()
+                        .bg(t.raised)
+                        .hover((s) => s.bg(t.hover))
+                        .text_size(10.5)
+                        .text_color(t.foreground)
+                        .on_click((_e, cx) => this.fixPrCommentsWithAgent(pr, cx))
+                        .child(
+                          this.githubInflightAction === `pr-comments-${pr.number}`
+                            ? icon("spinner", 11).spin(900)
+                            : icon("check", 11).text_color(t.ansi2)
+                        )
+                        .child("Fix Comments")
                     )
                     .child(
                       div()
