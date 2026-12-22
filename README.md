@@ -22,7 +22,6 @@
 | [`herdr-agent-context`](./herdr-agent-context) | `enhanced-agent-context` | 右側面板 `Agent` 按鈕 | **Agent Inspector**：即時解析目前焦點 Agent 的 Rules (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`)、Skills、MCP Connectors 與運行環境。 |
 | [`herdr-agents`](./herdr-agents) | `enhanced-agents` | 側邊欄面板 | **Subagent 活躍追蹤**：即時統計每位 Agent 底下子代理人的運作狀態徽章（如 `⚡ 2/3`）。 |
 | [`herdr-loadout`](./herdr-loadout) | `loadout` | `Ctrl+B L` | **Agent Loadout 矩陣**：對接 `agent-loadout` CLI，視覺化切換不同 Agent 帳號的 Skills、Hooks、MCP 與 Plugins 開關。 |
-| [`herdr-schedule`](./herdr-schedule) | `agent-schedule` | `Ctrl+B K` / 右側 `Schedule` | **Agent 排程自動化與收件匣**：透過 macOS `launchd` 定時以安全唯讀模式喚醒 Claude / Codex / Antigravity 執行例行任務，結果彙整至未讀收件匣並推播通知。 |
 
 ---
 
@@ -34,8 +33,6 @@
 | [`herdr-github`](./herdr-github) | `github-hub` | Git 面板切換 `GitHub` | **GitHub Hub**：整合 Pull Requests、Actions CI 與 Issues，支援檢視 CI 失敗紀錄與 PR Diff，一鍵指派 Agent 除錯。 |
 | [`herdr-services`](./herdr-services) | `services-inspector` | `Ctrl+B Shift+E` / 右側 `Services` | 掃描本機 Listening Ports、Dev Servers 與 Docker 容器，支援一鍵釋放卡死的 Port 與容器重啟。 |
 | [`herdr-spectra`](./herdr-spectra) | `spectra-status` | 右側 `Spectra` 按鈕 | **Spectra SDD 面板**：整合規格驅動開發（SDD / OpenSpec），即時檢視規格檔案與任務 Checklist 進度。 |
-| [`herdr-postman`](./herdr-postman) | `api-client` | `Ctrl+B R` / 右側 `API` | Postman 風格的 HTTP 工作台：cURL 匯入匯出、Auth、環境變數，請求限 http/https 並限制回應大小。 |
-| [`herdr-db`](./herdr-db) | `db-client` | `Ctrl+B D` / 右側 `DB` | 資安優先資料庫工作台（SQLite / PostgreSQL / MySQL）：macOS Keychain 密碼保存、預設唯讀鎖、危險 SQL 攔截、敏感欄位遮罩與 Agent 脫敏協作。 |
 
 ---
 
@@ -57,7 +54,7 @@
 | :--- | :--- | :--- | :--- |
 | [`herdr-chrome`](./herdr-chrome) | `enhanced-workspace-chrome` | 頂部 Chrome 列 | Liquid Glass 卡片式 sidebar：時鐘與日期、走動的柯基犬，以及 YouTube Music 播放列（播放／暫停）。 |
 | [`herdr-files`](./herdr-files) | `enhanced-files` | 左側檔案樹 | 新增 VS Code 等級右鍵選單（新建檔案/資料夾、重新命名、重複、刪除、複製路徑、在 Path Finder 中開啟）。 |
-| [`herdr-tabs`](./herdr-tabs) | `enhanced-tabs` / `tool-dock` | 頂部分頁列 / 最右側 icon 列 | 分頁列加編號；`tool-dock` 切換 Files、Git、Agent、Spectra、Services、Todo、API 面板，並記住每個 Space 開啟的面板。 |
+| [`herdr-tabs`](./herdr-tabs) | `enhanced-tabs` / `tool-dock` | 頂部分頁列 / 最右側 icon 列 | 分頁列加編號；`tool-dock` 切換 Files、Git、Agent、Spectra、Services、Todo 面板，並記住每個 Space 開啟的面板。 |
 | [`herdr-status`](./herdr-status) | `enhanced-status` | 底部主狀態列 | 整合 AI Agent 統一狀態列（優先展開當前聚焦的 Claude Code / Codex / Antigravity 指標與限額）、輸入法指示，內容過長時自動來回捲動。 |
 | [`herdr-spaces`](./herdr-spaces) | `enhanced-spaces` | Space 切換區 | 增強版 Spaces 切換指示，每個 Space 可自訂圖示（內建 icon、emoji、匯入 SVG/PNG）與顏色。 |
 | [`herdr-wallpaper`](./herdr-wallpaper) | — | 背景與主題 | 安裝 Liquid Glass 主題（`themes/liquid-glass.json`）與靜態桌布。 |
@@ -78,9 +75,6 @@
 | `Ctrl+B Shift+E` | 開啟本機服務與容器檢視面板 (Services) | `services-inspector` |
 | `Ctrl+B H` / `⌘/` | 開啟增強版快捷鍵速查說明彈窗 | `enhanced-help` |
 | `Ctrl+B O` | 開啟待辦清單 | `todo-list` |
-| `Ctrl+B R` | 開啟 HTTP API 工作台 | `api-client` |
-| `Ctrl+B D` | 開啟資安優先資料庫工作台 (DB Workbench) | `db-client` |
-| `Ctrl+B K` | 開啟 Agent 排程自動化與收件匣 (Agent Scheduler) | `agent-schedule` |
 
 ---
 

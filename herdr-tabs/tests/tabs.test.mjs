@@ -133,9 +133,11 @@ test("tool-dock - renders fixed icon rail with tooltips and toggles panels witho
     ["spectra", "Spectra"],
     ["services", "Services"],
     ["todo", "Todo"],
-    ["api", "API"],
   ]) {
     assert.equal(findById(rendered, `panel-${id}`)?._tooltip, label);
+  }
+  for (const id of ["api", "db", "schedule"]) {
+    assert.equal(findById(rendered, `panel-${id}`), null);
   }
 
   // Clicking Todo opens panel
