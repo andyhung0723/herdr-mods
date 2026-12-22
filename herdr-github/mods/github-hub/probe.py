@@ -186,6 +186,86 @@ def action_pr_diff(gh: str, repo: str, pr_num: str) -> dict:
         return {"ok": False, "error": str(e)}
 
 
+def action_pr_comments(gh: str, repo: str, pr_num: str) -> dict:
+    parts = repo.split("/", 1)
+    if len(parts) != 2:
+        return {"ok": False, "error": f"Invalid repo format: {repo}", "threads": []}
+    owner, name = parts
+    try:
+        pr_int = int(pr_num)
+    except ValueError:
+        return {"ok": False, "error": f"Invalid PR number: {pr_num}", "threads": []}
+
+    query = """
+    query($owner: String!, $name: String!, $number: Int!) {
+      repository(owner: $owner, name: $name) {
+        pullRequest(number: $number) {
+          reviewThreads(first: 50) {
+            nodes {
+              isResolved
+              path
+              line
+              originalLine
+              comments(first: 20) {
+                nodes {
+                  body
+                  author { login }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    """
+    try:
+        res = subprocess.run(
+            [
+                gh, "api", "graphql",
+                "-f", f"query={query}",
+                "-f", f"owner={owner}",
+                "-f", f"name={name}",
+                "-F", f"number={pr_int}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if res.returncode != 0:
+            return {"ok": False, "error": res.stderr.strip() or "gh api graphql failed", "threads": []}
+        data = json.loads(res.stdout or "{}")
+        nodes = (
+            data.get("data", {})
+            .get("repository", {})
+            .get("pullRequest", {})
+            .get("reviewThreads", {})
+            .get("nodes", [])
+            or []
+        )
+        threads = []
+        for node in nodes:
+            if not node or node.get("isResolved"):
+                continue
+            comments = []
+            for c in (node.get("comments", {}) or {}).get("nodes", []) or []:
+                if not c:
+                    continue
+                comments.append({
+                    "author": (c.get("author") or {}).get("login") or "reviewer",
+                    "body": (c.get("body") or "").strip(),
+                })
+            if comments:
+                threads.append({
+                    "isResolved": False,
+                    "path": node.get("path") or "",
+                    "line": node.get("line") or node.get("originalLine"),
+                    "comments": comments,
+                })
+        return {"ok": True, "pr": pr_num, "threads": threads}
+    except Exception as e:
+        return {"ok": False, "error": str(e), "threads": []}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="GitHub Hub backend probe for Herdr")
     parser.add_argument("--dir", default=os.getcwd(), help="Target repository directory")
@@ -193,7 +273,7 @@ def main() -> int:
     parser.add_argument(
         "--action",
         default="status",
-        choices=["status", "prs", "runs", "issues", "failed-log", "pr-diff"],
+        choices=["status", "prs", "runs", "issues", "failed-log", "pr-diff", "pr-comments"],
     )
     parser.add_argument("--run-id", default=None, help="Workflow run ID for failed-log")
     parser.add_argument("--pr", default=None, help="PR number for pr-diff")
@@ -247,6 +327,14 @@ def main() -> int:
             print(json.dumps({"ok": False, "error": "Missing --pr"}))
             return 1
         res = action_pr_diff(gh, repo, args.pr)
+        print(json.dumps(res, ensure_ascii=False))
+        return 0
+
+    if args.action == "pr-comments":
+        if not args.pr:
+            print(json.dumps({"ok": False, "error": "Missing --pr"}))
+            return 1
+        res = action_pr_comments(gh, repo, args.pr)
         print(json.dumps(res, ensure_ascii=False))
         return 0
 

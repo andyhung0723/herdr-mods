@@ -5,6 +5,11 @@ import { v_flex, h_flex } from "gpui-base";
 import {
   theme, props, closeOverlay, exec, spaces, appHome,
 } from "herdr";
+import {
+  resolveAvailableAgents,
+  sendPromptToAgent,
+  formatPrCommentsPrompt,
+} from "./agent_dispatch.js";
 
 const MOD = "github-hub";
 const ICON = `mods/${MOD}/github.svg`;
@@ -45,6 +50,7 @@ export default class GitHubHub extends View {
 
     this.agentPromptMessage = null; // Preview banner when prompt is prepared
     this.actionInflight = null;
+    this.targetAgentAddress = null;
 
     this.handle = cx.focus_handle();
     this.handle.focus();
@@ -148,14 +154,39 @@ export default class GitHubHub extends View {
     }
   }
 
-  copyText(text, label, cx) {
-    if (typeof cx?.write_to_clipboard === "function") {
-      cx.write_to_clipboard(text);
-    } else {
-      exec("sh", ["-c", `printf "%s" "$1" | pbcopy`, "_", text]).catch(() => {});
-    }
-    this.agentPromptMessage = `📋 Copied ${label} to clipboard!`;
+  getTargetAgent() {
+    return resolveAvailableAgents(this.targetAgentAddress);
+  }
+
+  cycleTargetAgent(cx) {
+    const { candidates, selected } = this.getTargetAgent();
+    if (candidates.length <= 1) return;
+    const idx = selected ? candidates.findIndex((c) => c.address === selected.address) : -1;
+    const next = candidates[(idx + 1) % candidates.length];
+    this.targetAgentAddress = next?.address || null;
     cx?.notify?.();
+  }
+
+  async dispatchPrompt(text, label, cx) {
+    const { selected } = this.getTargetAgent();
+    const res = await sendPromptToAgent(text, {
+      targetAddress: selected?.address || this.targetAgentAddress,
+      fallbackCopy: true,
+      cx,
+    });
+    if (res.delivered === "agent") {
+      this.agentPromptMessage = `🚀 Sent ${label} → ${res.target?.shortLabel || "Agent"}`;
+    } else if (res.delivered === "clipboard") {
+      this.agentPromptMessage = `📋 Copied ${label} to clipboard (no active Agent)`;
+    } else {
+      this.error = res.error || `Failed to dispatch ${label}`;
+    }
+    cx?.notify?.();
+    return res;
+  }
+
+  copyText(text, label, cx) {
+    return this.dispatchPrompt(text, label, cx);
   }
 
   async reviewPrWithAgent(pr, cx) {
@@ -167,9 +198,29 @@ export default class GitHubHub extends View {
       const prompt = `Please review Pull Request #${pr.number}: "${pr.title}" (branch: ${pr.headRefName}) from ${pr.author?.login}.\n` +
         `Check for potential bugs, security concerns, test coverage, and code quality.${diffSnippet}`;
 
-      this.copyText(prompt, `Agent Review Prompt for PR #${pr.number}`, cx);
+      await this.dispatchPrompt(prompt, `PR #${pr.number} Review`, cx);
     } catch (e) {
       this.error = `Failed to prepare PR review: ${e.message}`;
+    } finally {
+      this.actionInflight = null;
+      cx?.notify?.();
+    }
+  }
+
+  async fixPrCommentsWithAgent(pr, cx) {
+    this.actionInflight = `pr-comments-${pr.number}`;
+    cx?.notify?.();
+    try {
+      const data = await this.runProbe(["--action", "pr-comments", "--pr", String(pr.number)]);
+      const threads = data.threads || [];
+      if (threads.length === 0) {
+        this.agentPromptMessage = `✅ PR #${pr.number} has no unresolved review threads`;
+      } else {
+        const prompt = formatPrCommentsPrompt(pr, threads);
+        await this.dispatchPrompt(prompt, `PR #${pr.number} (${threads.length} unresolved comments)`, cx);
+      }
+    } catch (e) {
+      this.error = `Failed to fetch PR comments: ${e.message}`;
     } finally {
       this.actionInflight = null;
       cx?.notify?.();
@@ -185,7 +236,7 @@ export default class GitHubHub extends View {
       const prompt = `GitHub Actions workflow "${run.workflowName || run.name}" failed on branch "${run.headBranch}" (Run ID: ${run.databaseId}).\n` +
         `Here is the failed log output:${failedLog}\n\nPlease analyze the root cause and fix the failing code.`;
 
-      this.copyText(prompt, `Agent CI Fix Prompt for Run #${run.databaseId}`, cx);
+      await this.dispatchPrompt(prompt, `CI Fix (#${run.databaseId})`, cx);
     } catch (e) {
       this.error = `Failed to get failed CI log: ${e.message}`;
     } finally {
@@ -199,7 +250,7 @@ export default class GitHubHub extends View {
       `URL: ${issue.url}\n` +
       `Please create an appropriate feature/fix branch, implement the required changes, and verify with tests.`;
 
-    this.copyText(prompt, `Agent Task Prompt for Issue #${issue.number}`, cx);
+    return this.dispatchPrompt(prompt, `Issue #${issue.number}`, cx);
   }
 
   render(cx) {
@@ -295,13 +346,49 @@ export default class GitHubHub extends View {
               .child(`🌿 ${branchName}`)
           )
       )
-      // Right Actions: Open in Browser, Refresh, Close
+      // Right Actions: Target Agent, Open in Browser, Refresh, Close
       .child(
-        h_flex()
-          .items_center()
-          .gap(8)
-          .when(Boolean(this.repoInfo?.url), (el) =>
-            el.child(
+        (() => {
+          const { candidates, selected } = this.getTargetAgent();
+          return h_flex()
+            .items_center()
+            .gap(8)
+            .when(Boolean(selected), (el) =>
+              el.child(
+                div()
+                  .px(8)
+                  .py(4)
+                  .rounded(4)
+                  .bg(t.background)
+                  .border(1)
+                  .border_color(t.border)
+                  .text_size(11)
+                  .text_color(t.accent ?? "#89b4fa")
+                  .when(candidates.length > 1, (b) =>
+                    b
+                      .cursor_pointer()
+                      .hover((s) => s.border_color(t.accent ?? "#89b4fa"))
+                      .on_click(() => this.cycleTargetAgent(cx))
+                  )
+                  .child(`→ ${selected.shortLabel}`)
+              )
+            )
+            .when(Boolean(this.repoInfo?.url), (el) =>
+              el.child(
+                div()
+                  .px(8)
+                  .py(4)
+                  .rounded(4)
+                  .cursor_pointer()
+                  .bg(t.surface)
+                  .text_size(11)
+                  .text_color(t.muted)
+                  .hover((s) => s.text_color(t.foreground))
+                  .on_click(() => this.openUrl(this.repoInfo.url))
+                  .child("🌐 Open in GitHub")
+              )
+            )
+            .child(
               div()
                 .px(8)
                 .py(4)
@@ -311,37 +398,24 @@ export default class GitHubHub extends View {
                 .text_size(11)
                 .text_color(t.muted)
                 .hover((s) => s.text_color(t.foreground))
-                .on_click(() => this.openUrl(this.repoInfo.url))
-                .child("🌐 Open in GitHub")
+                .on_click(() => this.refreshAll(cx))
+                .child(this.loading ? "🔄 Refreshing..." : "🔄 Refresh")
             )
-          )
-          .child(
-            div()
-              .px(8)
-              .py(4)
-              .rounded(4)
-              .cursor_pointer()
-              .bg(t.surface)
-              .text_size(11)
-              .text_color(t.muted)
-              .hover((s) => s.text_color(t.foreground))
-              .on_click(() => this.refreshAll(cx))
-              .child(this.loading ? "🔄 Refreshing..." : "🔄 Refresh")
-          )
-          .when(Boolean(this.overlayId), (el) =>
-            el.child(
-              div()
-                .px(8)
-                .py(4)
-                .rounded(4)
-                .cursor_pointer()
-                .text_size(12)
-                .text_color(t.dim)
-                .hover((s) => s.text_color(t.foreground))
-                .on_click(() => closeOverlay(this.overlayId))
-                .child("✕")
-            )
-          )
+            .when(Boolean(this.overlayId), (el) =>
+              el.child(
+                div()
+                  .px(8)
+                  .py(4)
+                  .rounded(4)
+                  .cursor_pointer()
+                  .text_size(12)
+                  .text_color(t.dim)
+                  .hover((s) => s.text_color(t.foreground))
+                  .on_click(() => closeOverlay(this.overlayId))
+                  .child("✕")
+              )
+            );
+        })()
       );
   }
 
@@ -536,6 +610,19 @@ export default class GitHubHub extends View {
                           .hover((s) => s.bg(t.hover ?? "#45475a"))
                           .on_click(() => this.reviewPrWithAgent(pr, cx))
                           .child(isInflight ? "Analyzing..." : "🤖 Review with Agent")
+                      )
+                      .child(
+                        div()
+                          .px(8)
+                          .py(4)
+                          .rounded(4)
+                          .cursor_pointer()
+                          .bg(t.selected ?? "#313244")
+                          .text_size(11)
+                          .text_color(t.ansi2 ?? "#a6e3a1")
+                          .hover((s) => s.bg(t.hover ?? "#45475a"))
+                          .on_click(() => this.fixPrCommentsWithAgent(pr, cx))
+                          .child(this.actionInflight === `pr-comments-${pr.number}` ? "Fetching..." : "💬 Fix Comments")
                       )
                       .child(
                         div()

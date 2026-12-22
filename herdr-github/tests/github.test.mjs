@@ -71,14 +71,21 @@ const MOCK_ISSUES = {
   ],
 };
 
-async function harness({ mockStatus = MOCK_STATUS_ACTIVE } = {}) {
+async function harness({ mockStatus = MOCK_STATUS_ACTIVE, agents: mockAgents = [], focused: mockFocused = null } = {}) {
   const events = [];
   const clipboard = [];
 
   const api = {
     home: () => "/Users/dev",
     appHome: () => "/Users/dev/.config/herdr-app",
-    spaces: () => [{ active: true, folder: "/Users/dev/workspace/sample-repo", branch: "main" }],
+    spaces: () => [{ id: "s1", active: true, folder: "/Users/dev/workspace/sample-repo", branch: "main" }],
+    panes: () => [],
+    agents: () => mockAgents,
+    focused: () => mockFocused,
+    hc: async (args) => {
+      events.push(["hc", args]);
+      return { code: 0, stdout: "", stderr: "" };
+    },
     props: () => ({ overlay: "overlay-gh" }),
     closeOverlay: (id) => events.push(["closeOverlay", id]),
     theme: () => ({
@@ -105,6 +112,23 @@ async function harness({ mockStatus = MOCK_STATUS_ACTIVE } = {}) {
         if (args.includes("issues")) return { code: 0, stdout: JSON.stringify(MOCK_ISSUES) };
         if (args.includes("failed-log")) return { code: 0, stdout: JSON.stringify({ ok: true, log: "Error: Process exited with 1" }) };
         if (args.includes("pr-diff")) return { code: 0, stdout: JSON.stringify({ ok: true, diff: "+ retryLimit = 3" }) };
+        if (args.includes("pr-comments")) {
+          return {
+            code: 0,
+            stdout: JSON.stringify({
+              ok: true,
+              pr: "12",
+              threads: [
+                {
+                  isResolved: false,
+                  path: "src/queue.js",
+                  line: 88,
+                  comments: [{ author: "alice", body: "Add exponential backoff jitter" }],
+                },
+              ],
+            }),
+          };
+        }
       }
       return { code: 0, stdout: "", stderr: "" };
     },
@@ -134,9 +158,14 @@ async function harness({ mockStatus = MOCK_STATUS_ACTIVE } = {}) {
   const base = synthetic({ v_flex: () => element, h_flex: () => element });
   const herdr = synthetic(api);
 
+  const dispatchCode = await readFile(new URL("../mods/github-hub/agent_dispatch.js", import.meta.url), "utf8");
+  const dispatchMod = new vm.SourceTextModule(dispatchCode, { context });
+  await dispatchMod.link((name) => ({ herdr }[name]));
+  await dispatchMod.evaluate();
+
   const mainCode = await readFile(new URL("../mods/github-hub/main.js", import.meta.url), "utf8");
   const main = new vm.SourceTextModule(mainCode, { context });
-  await main.link((name) => ({ "gpui-kit": kit, "gpui-base": base, herdr }[name]));
+  await main.link((name) => ({ "gpui-kit": kit, "gpui-base": base, herdr, "./agent_dispatch.js": dispatchMod }[name]));
   await main.evaluate();
 
   const cx = {
@@ -209,4 +238,31 @@ test("fixCiWithAgent fetches failed logs and copies agent prompt to clipboard", 
   assert.equal(clipboard.length, 1);
   assert.match(clipboard[0], /GitHub Actions workflow "CI" failed/);
   assert.match(clipboard[0], /Error: Process exited with 1/);
+});
+
+test("reviewPrWithAgent and fixPrCommentsWithAgent dispatch directly via hc send when agent is active", async () => {
+  const { View, cx, events, clipboard } = await harness({
+    agents: [
+      { address: "t5", app: "claude", program: { name: "Claude", key: "claude" }, space: "s1", focused: true },
+    ],
+    focused: { space: "s1", agent: "t5" },
+  });
+  const hub = new View();
+  hub.init({}, cx);
+  await hub.refreshAll(cx);
+
+  const pr = hub.prs[0];
+  await hub.reviewPrWithAgent(pr, cx);
+  await hub.fixPrCommentsWithAgent(pr, cx);
+
+  assert.equal(clipboard.length, 0);
+  const hcCalls = events.filter((e) => e[0] === "hc");
+  assert.equal(hcCalls.length, 2);
+  assert.equal(hcCalls[0][1][0], "send");
+  assert.equal(hcCalls[0][1][1], "t5");
+  assert.match(hcCalls[0][1][2], /Please review Pull Request #12/);
+  assert.equal(hcCalls[1][1][0], "send");
+  assert.equal(hcCalls[1][1][1], "t5");
+  assert.match(hcCalls[1][1][2], /src\/queue\.js:88/);
+  assert.match(hcCalls[1][1][2], /Add exponential backoff jitter/);
 });
