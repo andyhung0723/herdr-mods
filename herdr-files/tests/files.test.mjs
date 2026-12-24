@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -13,6 +13,7 @@ import {
   deletePath,
   copyPath,
   movePath,
+  pasteEntry,
   revealInPathFinder,
 } from "../mods/enhanced-files/fs-actions.js";
 import { readGitMarks } from "../mods/enhanced-files/git-marks.js";
@@ -223,4 +224,103 @@ test("browsing a folder does not run the fsmonitor program from its git config",
 
 test("a folder outside any repository has no marks", async () => {
   assert.deepEqual(await readGitMarks(await mkdtemp(join(tmpdir(), "no-repo-")), null, gitExec), {});
+});
+
+/** A real folder tree, and a shell whose `trash` only moves things to a folder of this test. */
+async function sandbox(files, { withTrash = true } = {}) {
+  const base = await mkdtemp(join(tmpdir(), "files-actions-"));
+  const [root, bin, trash] = ["root", "bin", "trash"].map((name) => join(base, name));
+  for (const dir of [root, bin, trash]) await mkdir(dir);
+  for (const tool of ["sh", "mv", "cp", "rm", "mkdir"]) {
+    await writeFile(join(bin, tool), `#!/bin/sh\nexec /bin/${tool} "$@"\n`, { mode: 0o755 });
+  }
+  await writeFile(join(bin, "dirname"), '#!/bin/sh\nexec /usr/bin/dirname "$@"\n', { mode: 0o755 });
+  if (withTrash) await writeFile(join(bin, "trash"), `#!/bin/sh\nexec /bin/mv "$1" "${trash}/"\n`, { mode: 0o755 });
+  for (const [path, text] of Object.entries(files)) {
+    await mkdir(join(root, path, ".."), { recursive: true });
+    await writeFile(join(root, path), text);
+  }
+  const exec = (cmd, args) =>
+    new Promise((resolve) =>
+      execFile(`/bin/${cmd}`, args, { env: { PATH: bin } }, (err, stdout, stderr) => resolve({ code: err ? err.code : 0, stdout, stderr }))
+    );
+  const read = (path) => readFile(join(root, path), "utf8");
+  return { base, root, trash, exec, read };
+}
+
+test("renaming or moving onto an existing file stops instead of replacing it", async () => {
+  const { root, exec, read } = await sandbox({ "a.txt": "A", "b.txt": "B", "dir/a.txt": "inner" });
+
+  await assert.rejects(renamePath(root, "a.txt", "b.txt", exec), /已存在/);
+  await assert.rejects(movePath(root, "a.txt", "dir/a.txt", exec), /已存在/);
+  await assert.rejects(renamePath(root, "a.txt", "dir", exec), /已存在/);
+
+  assert.deepEqual([await read("a.txt"), await read("b.txt"), await read("dir/a.txt")], ["A", "B", "inner"]);
+});
+
+test("a rename that only changes upper and lower case still works", async () => {
+  const { root, exec } = await sandbox({ "readme.md": "x", "docs/a.txt": "y" });
+
+  await renamePath(root, "readme.md", "README.md", exec);
+  await renamePath(root, "docs", "Docs", exec);
+
+  assert.deepEqual((await readdir(root)).sort(), ["Docs", "README.md"]);
+  assert.deepEqual(await readdir(join(root, "Docs")), ["a.txt"]);
+});
+
+test("copying onto an existing name keeps both, for files and folders", async () => {
+  const { root, exec, read } = await sandbox({ "a.txt": "A", "d/inner.txt": "I" });
+
+  assert.equal((await copyPath(root, "a.txt", "a.txt", exec)).dst, "a copy.txt");
+  assert.equal((await copyPath(root, "a.txt", "a.txt", exec)).dst, "a copy 2.txt");
+  assert.equal((await copyPath(root, "d", "d", exec)).dst, "d copy");
+
+  assert.equal(await read("a.txt"), "A");
+  assert.equal(await read("a copy 2.txt"), "A");
+  assert.equal(await read("d copy/inner.txt"), "I");
+  assert.deepEqual(await readdir(join(root, "d")), ["inner.txt"]);
+});
+
+test("a folder cannot be pasted into itself", async () => {
+  const { root, exec } = await sandbox({ "d/inner.txt": "I" });
+  await assert.rejects(copyPath(root, "d", "d/sub/d", exec), /自己/);
+  await assert.rejects(movePath(root, "d", "d/d", exec), /自己/);
+  assert.deepEqual(await readdir(join(root, "d")), ["inner.txt"]);
+});
+
+test("pasting takes the file from the project it was copied in", async () => {
+  const from = await sandbox({ "src/a.txt": "from the first project" });
+  const to = await sandbox({ "src/a.txt": "from the second project" });
+  const clipboard = { action: "cut", path: "src/a.txt", name: "a.txt", root: from.root, on: null };
+
+  const pasted = await pasteEntry(clipboard, { root: to.root, on: null, folder: "" }, to.exec);
+
+  assert.equal(pasted.dst, "a.txt");
+  assert.equal(await to.read("a.txt"), "from the first project");
+  assert.equal(await to.read("src/a.txt"), "from the second project");
+  await assert.rejects(from.read("src/a.txt"), { code: "ENOENT" });
+});
+
+test("pasting on another machine is refused before anything runs", async () => {
+  const calls = [];
+  const clipboard = { action: "cut", path: "a.txt", name: "a.txt", root: "/work", on: "server" };
+  await assert.rejects(
+    pasteEntry(clipboard, { root: "/work", on: null, folder: "" }, async (...args) => (calls.push(args), { code: 0 })),
+    /另一台機器/
+  );
+  assert.equal(calls.length, 0);
+});
+
+test("deleting uses the Trash, and without one waits for an explicit permanent delete", async () => {
+  const mac = await sandbox({ "a.txt": "A" });
+  assert.equal((await deletePath(mac.root, "a.txt", mac.exec)).ok, true);
+  assert.deepEqual(await readdir(mac.trash), ["a.txt"]);
+
+  const server = await sandbox({ "a.txt": "A" }, { withTrash: false });
+  const refused = await deletePath(server.root, "a.txt", server.exec);
+  assert.deepEqual([refused.ok, refused.noTrash], [false, true]);
+  assert.equal(await server.read("a.txt"), "A");
+
+  assert.equal((await deletePath(server.root, "a.txt", server.exec, { permanent: true })).ok, true);
+  assert.deepEqual(await readdir(server.root), []);
 });

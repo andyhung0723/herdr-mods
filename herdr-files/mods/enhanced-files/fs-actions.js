@@ -77,8 +77,47 @@ export async function createFolder(root, relativePath, execFn, options = {}) {
   return { ok: true, path: clean, fullPath };
 }
 
+const TARGET_EXISTS = 17;
+const NO_TRASH = 18;
+const MAX_COPY_NAMES = 100;
+
+// "-ef" (same file) lets a rename through that only changes upper and lower case
+const MOVE_SCRIPT = `
+  if [ -e "$2" ] || [ -L "$2" ]; then
+    [ "$3" = case-only ] && [ "$1" -ef "$2" ] || exit ${TARGET_EXISTS}
+  fi
+  mkdir -p "$(dirname "$2")" && mv "$1" "$2"
+`;
+
+const COPY_SCRIPT = `
+  if [ -e "$2" ] || [ -L "$2" ]; then exit ${TARGET_EXISTS}; fi
+  mkdir -p "$(dirname "$2")" && cp -R "$1" "$2"
+`;
+
+const DELETE_SCRIPT = `
+  if command -v trash >/dev/null 2>&1; then
+    trash "$1"
+  elif [ "$2" = permanent ]; then
+    rm -rf "$1"
+  else
+    exit ${NO_TRASH}
+  fi
+`;
+
+function assertOutside(srcFull, dstFull) {
+  if (dstFull.startsWith(`${srcFull}/`)) throw new Error("不能把資料夾放進自己裡面");
+}
+
+async function moveWithoutReplacing(srcFull, dstFull, execFn, options) {
+  assertOutside(srcFull, dstFull);
+  const caseOnly = srcFull.toLowerCase() === dstFull.toLowerCase() ? "case-only" : "";
+  const res = await execFn("sh", ["-c", MOVE_SCRIPT, "sh", srcFull, dstFull, caseOnly], options);
+  if (res?.code === TARGET_EXISTS) throw new Error(`目標已存在，沒有覆蓋: ${dstFull}`);
+  return res;
+}
+
 /**
- * Renames a file or folder.
+ * Renames a file or folder. Fails if the new name is taken.
  */
 export async function renamePath(root, oldRelPath, newRelPath, execFn, options = {}) {
   const cleanOld = cleanRelativePath(oldRelPath);
@@ -86,11 +125,7 @@ export async function renamePath(root, oldRelPath, newRelPath, execFn, options =
   if (!cleanOld || !cleanNew) throw new Error("路徑不得為空");
   if (cleanOld === cleanNew) return { ok: true, oldPath: cleanOld, newPath: cleanNew };
 
-  const oldFull = `${root}/${cleanOld}`;
-  const newFull = `${root}/${cleanNew}`;
-
-  const script = `dir=$(dirname "$2"); mkdir -p "$dir" && mv "$1" "$2"`;
-  const res = await execFn("sh", ["-c", script, "sh", oldFull, newFull], options);
+  const res = await moveWithoutReplacing(`${root}/${cleanOld}`, `${root}/${cleanNew}`, execFn, options);
   if (res && res.code !== 0) {
     throw new Error(res.stderr || `重新命名失敗: ${cleanOld} -> ${cleanNew}`);
   }
@@ -98,22 +133,15 @@ export async function renamePath(root, oldRelPath, newRelPath, execFn, options =
 }
 
 /**
- * Deletes a file or directory (uses macOS trash if available, fallback to rm -rf).
+ * Moves a file or directory to the Trash. On a machine without one, nothing is deleted and
+ * `noTrash` is set, unless `permanent` says the person agreed to lose it.
  */
-export async function deletePath(root, relativePath, execFn, options = {}) {
+export async function deletePath(root, relativePath, execFn, { permanent = false, ...options } = {}) {
   const clean = cleanRelativePath(relativePath);
   if (!clean) throw new Error("路徑不得為空");
-  const fullPath = `${root}/${clean}`;
 
-  // Try /usr/bin/trash first on macOS, fallback to rm -rf
-  const script = `
-    if command -v trash >/dev/null 2>&1; then
-      trash "$1"
-    else
-      rm -rf "$1"
-    fi
-  `;
-  const res = await execFn("sh", ["-c", script, "sh", fullPath], options);
+  const res = await execFn("sh", ["-c", DELETE_SCRIPT, "sh", `${root}/${clean}`, permanent ? "permanent" : ""], options);
+  if (res?.code === NO_TRASH) return { ok: false, noTrash: true, path: clean };
   if (res && res.code !== 0) {
     throw new Error(res.stderr || `刪除失敗: ${clean}`);
   }
@@ -121,42 +149,61 @@ export async function deletePath(root, relativePath, execFn, options = {}) {
 }
 
 /**
- * Copies a file or directory to a destination.
+ * Copies a file or directory. A taken name gets a "copy" suffix; `dst` is the name used.
  */
-export async function copyPath(root, srcRelPath, dstRelPath, execFn, options = {}) {
+export async function copyPath(root, srcRelPath, dstRelPath, execFn, { sourceRoot = root, ...options } = {}) {
   const cleanSrc = cleanRelativePath(srcRelPath);
   const cleanDst = cleanRelativePath(dstRelPath);
   if (!cleanSrc || !cleanDst) throw new Error("來源或目標路徑不得為空");
 
-  const srcFull = `${root}/${cleanSrc}`;
-  const dstFull = `${root}/${cleanDst}`;
+  const srcFull = `${sourceRoot}/${cleanSrc}`;
+  assertOutside(srcFull, `${root}/${cleanDst}`);
 
-  const script = `dir=$(dirname "$2"); mkdir -p "$dir" && cp -R "$1" "$2"`;
-  const res = await execFn("sh", ["-c", script, "sh", srcFull, dstFull], options);
+  const folder = cleanDst.slice(0, cleanDst.lastIndexOf("/") + 1);
+  const wantedName = cleanDst.slice(folder.length);
+  const taken = [];
+  let name = wantedName;
+  while (taken.length < MAX_COPY_NAMES) {
+    const res = await execFn("sh", ["-c", COPY_SCRIPT, "sh", srcFull, `${root}/${folder}${name}`], options);
+    if (res?.code !== TARGET_EXISTS) {
+      if (res && res.code !== 0) throw new Error(res.stderr || `複製失敗: ${cleanSrc} -> ${folder}${name}`);
+      return { ok: true, src: cleanSrc, dst: `${folder}${name}` };
+    }
+    taken.push(name);
+    name = generateCopyName(taken, wantedName);
+  }
+  throw new Error(`「${wantedName}」的副本太多了`);
+}
+
+/**
+ * Moves a file or directory. Fails if the target name is taken.
+ */
+export async function movePath(root, srcRelPath, dstRelPath, execFn, { sourceRoot = root, ...options } = {}) {
+  const cleanSrc = cleanRelativePath(srcRelPath);
+  const cleanDst = cleanRelativePath(dstRelPath);
+  if (!cleanSrc || !cleanDst) throw new Error("來源或目標路徑不得為空");
+
+  const srcFull = `${sourceRoot}/${cleanSrc}`;
+  const dstFull = `${root}/${cleanDst}`;
+  if (srcFull === dstFull) return { ok: true, src: cleanSrc, dst: cleanDst };
+
+  const res = await moveWithoutReplacing(srcFull, dstFull, execFn, options);
   if (res && res.code !== 0) {
-    throw new Error(res.stderr || `複製失敗: ${cleanSrc} -> ${cleanDst}`);
+    throw new Error(res.stderr || `搬移失敗: ${cleanSrc} -> ${cleanDst}`);
   }
   return { ok: true, src: cleanSrc, dst: cleanDst };
 }
 
 /**
- * Moves a file or directory to a destination folder or path.
+ * Pastes a cut or copied entry into `folder`, reading it from the project it came from.
  */
-export async function movePath(root, srcRelPath, dstRelPath, execFn, options = {}) {
-  const cleanSrc = cleanRelativePath(srcRelPath);
-  const cleanDst = cleanRelativePath(dstRelPath);
-  if (!cleanSrc || !cleanDst) throw new Error("來源或目標路徑不得為空");
-  if (cleanSrc === cleanDst) return { ok: true, src: cleanSrc, dst: cleanDst };
-
-  const srcFull = `${root}/${cleanSrc}`;
-  const dstFull = `${root}/${cleanDst}`;
-
-  const script = `dir=$(dirname "$2"); mkdir -p "$dir" && mv "$1" "$2"`;
-  const res = await execFn("sh", ["-c", script, "sh", srcFull, dstFull], options);
-  if (res && res.code !== 0) {
-    throw new Error(res.stderr || `搬移失敗: ${cleanSrc} -> ${cleanDst}`);
+export async function pasteEntry(clipboard, { root, on, folder }, execFn) {
+  if ((clipboard.on || null) !== (on || null)) {
+    throw new Error(`「${clipboard.name}」在另一台機器上，不能跨機器貼上`);
   }
-  return { ok: true, src: cleanSrc, dst: cleanDst };
+  const dst = folder ? `${folder}/${clipboard.name}` : clipboard.name;
+  const transfer = clipboard.action === "cut" ? movePath : copyPath;
+  return transfer(root, clipboard.path, dst, execFn, { on, sourceRoot: clipboard.root });
 }
 
 /**

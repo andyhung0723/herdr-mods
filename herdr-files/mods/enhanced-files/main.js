@@ -10,8 +10,8 @@ import {
   props, shared, setShared
 } from "herdr";
 import {
-  cleanRelativePath, generateCopyName, createFile, createFolder,
-  renamePath, deletePath, copyPath, movePath, revealInPathFinder
+  cleanRelativePath, createFile, createFolder,
+  renamePath, deletePath, pasteEntry, revealInPathFinder
 } from "./fs-actions.js";
 import { readGitMarks } from "./git-marks.js";
 
@@ -451,11 +451,15 @@ export default class EnhancedFiles extends View {
 
   async executeDelete(cx) {
     if (!this.confirmDelete) return;
-    const { path, name } = this.confirmDelete;
+    const { path, isDir, name, permanent = false } = this.confirmDelete;
     this.confirmDelete = null;
     try {
-      await deletePath(this.root, path, exec, { on: this.on });
-      notify({ title: "已移至垃圾桶", body: name, level: "info" });
+      const res = await deletePath(this.root, path, exec, { on: this.on, permanent });
+      if (res.noTrash) {
+        this.confirmDelete = { path, isDir, name, permanent: true };
+        return;
+      }
+      notify({ title: permanent ? "已永久刪除" : "已移至垃圾桶", body: name, level: "info" });
       if (this.file === path || this.file?.startsWith(path + "/")) {
         this.show(null, cx);
       }
@@ -539,7 +543,7 @@ export default class EnhancedFiles extends View {
       const open = this.folders.has(path);
       const mark = this.marks[`${this.root}/${path}`];
       const isSelected = this.selectedPath === path;
-      const isCut = shared("files.clipboard")?.action === "cut" && shared("files.clipboard")?.path === path;
+      const isCut = this.isCut(path);
       const isRenaming = this.renaming?.path === path;
 
       const row = h_flex()
@@ -613,6 +617,16 @@ export default class EnhancedFiles extends View {
     return out;
   }
 
+  isCut(path) {
+    const clipboard = shared("files.clipboard");
+    return (
+      clipboard?.action === "cut" &&
+      clipboard.path === path &&
+      clipboard.root === this.root &&
+      (clipboard.on || null) === (this.on || null)
+    );
+  }
+
   // --- Render Context Menu as a native Popup Overlay ---
 
   renderContextMenuPopup(t, cx) {
@@ -623,7 +637,9 @@ export default class EnhancedFiles extends View {
     const root = p.root || this.root;
     const on = p.on || this.on;
     const parentFolder = isDir ? path : (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
-    const clipboard = shared("files.clipboard");
+    // Entries saved by an older version don't say which project they came from
+    const saved = shared("files.clipboard");
+    const clipboard = saved?.root ? saved : null;
 
     const item = (iconName, label, shortcut, action, danger = false, disabled = false) =>
       h_flex()
@@ -672,29 +688,22 @@ export default class EnhancedFiles extends View {
       .when(Boolean(path), el =>
         el
           .child(item("cut", "Cut", "⌘X", () => {
-            setShared("files.clipboard", { action: "cut", path, isDir, name });
+            setShared("files.clipboard", { action: "cut", path, isDir, name, root, on });
             notify({ title: "已剪下", body: name, level: "info" });
           }))
           .child(item("copy", "Copy", "⌘C", () => {
-            setShared("files.clipboard", { action: "copy", path, isDir, name });
+            setShared("files.clipboard", { action: "copy", path, isDir, name, root, on });
             notify({ title: "已複製", body: name, level: "info" });
           }))
       )
       .child(
         item("paste", "Paste", "⌘V", async () => {
           if (!clipboard) return;
-          const { action, path: srcPath, name: clipName } = clipboard;
-          const cleanTarget = parentFolder ? cleanRelativePath(parentFolder) : "";
-          let dstPath = cleanTarget ? `${cleanTarget}/${clipName}` : clipName;
           try {
-            if (action === "copy") {
-              await copyPath(root, srcPath, dstPath, exec, { on });
-              notify({ title: "複製完成", body: dstPath, level: "success" });
-            } else if (action === "cut") {
-              await movePath(root, srcPath, dstPath, exec, { on });
-              setShared("files.clipboard", null);
-              notify({ title: "搬移完成", body: dstPath, level: "success" });
-            }
+            const { dst } = await pasteEntry(clipboard, { root, on, folder: cleanRelativePath(parentFolder) }, exec);
+            const moved = clipboard.action === "cut";
+            if (moved) setShared("files.clipboard", null);
+            notify({ title: moved ? "搬移完成" : "複製完成", body: dst, level: "success" });
             setShared("files.refresh", Date.now());
           } catch (err) {
             notify({ title: "貼上失敗", body: String(err), level: "error" });
@@ -927,7 +936,11 @@ export default class EnhancedFiles extends View {
                 .truncate()
                 .text_size(12)
                 .text_color(t.foreground)
-                .child(`刪除 "${this.confirmDelete.name}"？`)
+                .child(
+                  this.confirmDelete.permanent
+                    ? `這台機器沒有垃圾桶，刪除 "${this.confirmDelete.name}" 後無法復原`
+                    : `刪除 "${this.confirmDelete.name}"？`
+                )
             )
             .child(
               h_flex()
@@ -939,7 +952,7 @@ export default class EnhancedFiles extends View {
                 .cursor_pointer()
                 .hover(s => s.opacity(0.85))
                 .on_click((_e, cx) => this.executeDelete(cx))
-                .child(div().text_size(11).text_color("#ffffff").font_semibold().child("移至垃圾桶"))
+                .child(div().text_size(11).text_color("#ffffff").font_semibold().child(this.confirmDelete.permanent ? "永久刪除" : "移至垃圾桶"))
             )
             .child(
               h_flex()
