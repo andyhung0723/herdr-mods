@@ -53,7 +53,7 @@
 | Mod 目錄 | 模組名稱 | 觸發方式 / 位置 | 說明 |
 | :--- | :--- | :--- | :--- |
 | [`herdr-chrome`](./herdr-chrome) | `enhanced-workspace-chrome` | 頂部 Chrome 列 | Liquid Glass 卡片式 sidebar：時鐘與日期、走動的柯基犬，以及 YouTube Music 播放列（播放／暫停）。 |
-| [`herdr-files`](./herdr-files) | `enhanced-files` | 左側檔案樹 | 新增 VS Code 等級右鍵選單（新建檔案/資料夾、重新命名、重複、刪除、複製路徑、在 Path Finder 中開啟）。 |
+| [`herdr-files`](./herdr-files) | `enhanced-files` | 左側檔案樹 | 新增 VS Code 等級右鍵選單（新建檔案/資料夾、重新命名、跨專案剪下／複製／貼上、刪除、複製路徑、在 Path Finder 中開啟）；撞名不會覆蓋，刪除會先進垃圾桶。 |
 | [`herdr-tabs`](./herdr-tabs) | `enhanced-tabs` / `tool-dock` | 頂部分頁列 / 最右側 icon 列 | 分頁列加編號；`tool-dock` 切換 Files、Git、Agent、Spectra、Services、Todo 面板，並記住每個 Space 開啟的面板。 |
 | [`herdr-status`](./herdr-status) | `enhanced-status` | 底部主狀態列 | 整合 AI Agent 統一狀態列（優先展開當前聚焦的 Claude Code / Codex / Antigravity 指標與限額）、輸入法指示，內容過長時自動來回捲動。 |
 | [`herdr-spaces`](./herdr-spaces) | `enhanced-spaces` | Space 切換區 | 增強版 Spaces 切換指示，每個 Space 可自訂圖示（內建 icon、emoji、匯入 SVG/PNG）與顏色。 |
@@ -122,13 +122,8 @@ done
 # 測試特定 Mod
 cd herdr-git && node --experimental-vm-modules --test tests/git.test.mjs
 
-# 執行所有模組的單元測試
-for d in herdr-*; do
-  if [ -d "$d/tests" ]; then
-    echo "=== Testing $d ==="
-    (cd "$d" && node --experimental-vm-modules --test tests/*.test.mjs 2>/dev/null || true)
-  fi
-done
+# 執行所有模組的單元測試（Node 24、Python 3.10 以上），有任何一個失敗就會回傳非 0
+./run-tests.sh
 ```
 
 ---
@@ -141,7 +136,7 @@ herdr-mods/
 │   ├── mods/<mod-name>/       # Mod 實際程式碼（將安裝至 ~/.config/herdr-app/mods/）
 │   │   ├── mod.json           # Herdr Mod 宣告檔（place, role, version）
 │   │   ├── main.js            # GPUIKit 介面元件與邏輯
-│   │   ├── gpui-kit.d.ts      # TypeScript 宣告支援
+│   │   ├── gpui-kit.d.ts      # TypeScript 宣告（Herdr 自動產生，不進版控）
 │   │   └── *.svg              # 模組圖示與資產
 │   ├── install.py             # 安全安裝器（相依檢查、衝突預防、自動備份）
 │   └── tests/                 # 單元測試套件

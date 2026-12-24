@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import vm from "node:vm";
@@ -8,6 +9,28 @@ import vm from "node:vm";
 const rootDir = path.resolve(import.meta.dirname, "..");
 const modDir = path.resolve(rootDir, "mods/enhanced-agent-context");
 const collectorPy = path.resolve(modDir, "collector.py");
+
+function homeWithContext() {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "agent-context-home-"));
+  const files = {
+    ".claude/CLAUDE.md": "# Rules\nBe terse.\n",
+    ".claude/skills/demo/SKILL.md": "---\nname: demo\ndescription: A demo skill\n---\n",
+    ".claude.json": JSON.stringify({ mcpServers: { docs: { command: "npx", args: ["-y", "docs-mcp"] } } }),
+    ".codex/AGENTS.md": "# Codex rules\n",
+    ".codex/config.toml": '[mcp_servers.search]\ncommand = "npx"\nargs = ["-y", "search-mcp"]\n',
+  };
+  for (const [name, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(home, name)), { recursive: true });
+    fs.writeFileSync(path.join(home, name), text);
+  }
+  return home;
+}
+
+const collect = (...args) =>
+  execFileSync("python3", [collectorPy, "--cwd", rootDir, ...args], {
+    encoding: "utf-8",
+    env: { ...process.env, HOME: homeWithContext() },
+  });
 
 test("enhanced-agent-context - file structure exists", () => {
   assert.equal(fs.existsSync(path.resolve(modDir, "main.js")), true, "main.js exists");
@@ -21,7 +44,7 @@ test("enhanced-agent-context - file structure exists", () => {
 });
 
 test("enhanced-agent-context - collector.py outputs valid JSON schema", () => {
-  const stdout = execFileSync("python3", [collectorPy, "--cwd", rootDir], { encoding: "utf-8" });
+  const stdout = collect();
   assert.ok(stdout.length > 0, "collector output is not empty");
 
   const data = JSON.parse(stdout);
@@ -54,9 +77,7 @@ test("enhanced-agent-context - collector.py outputs valid JSON schema", () => {
 
 test("enhanced-agent-context - collector.py filters context per active agent", () => {
   for (const agent of ["claude", "codex", "antigravity"]) {
-    const stdout = execFileSync("python3", [collectorPy, "--cwd", rootDir, "--agent", agent], {
-      encoding: "utf-8",
-    });
+    const stdout = collect("--agent", agent);
     const data = JSON.parse(stdout);
     assert.equal(data.targetAgent, agent);
     for (const r of data.rules) {

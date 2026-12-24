@@ -15,3 +15,6 @@ node_modules/
 
 # Compiled binaries (build locally, never commit)
 herdr-status/mods/enhanced-status/ime-watcher
+
+# Written by Herdr next to each mod
+gpui-kit.d.ts

@@ -32,7 +32,7 @@ python3 herdr-services/install.py
 
 ```bash
 # Python 探針與安全檢查測試
-python3 herdr-services/tests/scanner.test.py
+python3 herdr-services/tests/test_scanner.py
 
 # 前端 GPUI 資料流與元件測試
 node --experimental-vm-modules --test herdr-services/tests/services.test.mjs

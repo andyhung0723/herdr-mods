@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install Herdr GitHub Hub mod and configure shortcut and help cheatsheet."""
+"""Install Herdr GitHub Hub mod and configure its shortcut."""
 
 from __future__ import annotations
 
@@ -16,7 +16,6 @@ from typing import Any
 MOD_NAME = "github-hub"
 SHORTCUT_KEY = "ctrl-b shift-g"
 ACTION_OPEN = f"mod.open:{MOD_NAME}"
-HELP_DESCRIPTION = "GitHub Hub (PRs, Actions CI, Issues)"
 
 
 class InstallError(RuntimeError):
@@ -91,34 +90,6 @@ def update_keys_json(keys_path: Path, backups_dir: Path, dry_run: bool) -> None:
     print(f"Updated keys.json with shortcut {SHORTCUT_KEY} -> {ACTION_OPEN}")
 
 
-def update_help_cheatsheet(help_main: Path, backups_dir: Path, dry_run: bool) -> None:
-    if not help_main.exists():
-        return
-    content = help_main.read_text("utf-8")
-    if ACTION_OPEN in content:
-        print("Help cheatsheet already includes GitHub Hub action")
-        return
-
-    # Look for FRIENDLY_LABELS map in help-edited/main.js
-    needle = "const FRIENDLY_LABELS = {"
-    idx = content.find(needle)
-    if idx == -1:
-        print("Note: FRIENDLY_LABELS not found in help-edited/main.js; skipping help update")
-        return
-
-    insertion = f'\n  "{ACTION_OPEN}": "{HELP_DESCRIPTION}",'
-    new_content = content[: idx + len(needle)] + insertion + content[idx + len(needle) :]
-
-    if dry_run:
-        print(f"[dry-run] Register action in {help_main}")
-        return
-
-    bk = backup_file(help_main, backups_dir)
-    print(f"Backed up {help_main.name} to {bk}")
-    help_main.write_text(new_content, "utf-8")
-    print(f"Updated {help_main} with action description: {HELP_DESCRIPTION}")
-
-
 def main() -> int:
     args = parse_args(sys.argv[1:])
     source_root = Path(__file__).resolve().parent
@@ -156,7 +127,6 @@ def main() -> int:
     try:
         copy_mod(mod_src, mods_dir / MOD_NAME, args.dry_run)
         update_keys_json(home / "keys.json", backups_dir, args.dry_run)
-        update_help_cheatsheet(home / "mods" / "help-edited" / "main.js", backups_dir, args.dry_run)
     except InstallError as e:
         print(f"Install failed: {e}", file=sys.stderr)
         return 1
@@ -167,7 +137,6 @@ def main() -> int:
     print("  - 🔀 Pull Requests: Browse, open in GitHub, or 'Review with Agent'")
     print("  - 🟢 Actions & CI: View build status, and 'Fix with Agent' on failures")
     print("  - 🎫 Issues: Browse open issues, and 'Start with Agent'")
-    print("  - Registered in Help Cheatsheet [Ctrl+B H]")
     return 0
 
 
