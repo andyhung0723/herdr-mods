@@ -630,3 +630,71 @@ test("glass-pane shows custom names or stable pane IDs for split tabs", async ()
   h.state.panes[1].tab = "another-tab";
   assert.equal(h.findById(h.render(), "pane-label-p1"), null);
 });
+
+async function loadChrome({ now, windowState, sidebarPx = 276 }) {
+  const baseDir = path.resolve(import.meta.dirname, "../mods/enhanced-workspace-chrome");
+  const execs = [];
+  const timers = [];
+  let redraws = 0;
+  const context = vm.createContext({});
+  const synthetic = (values) =>
+    new vm.SyntheticModule(Object.keys(values), function () {
+      for (const [k, v] of Object.entries(values)) this.setExport(k, v);
+    }, { context });
+  const noop = () => null;
+  const modules = {
+    "gpui-kit": synthetic({ View: class {}, div: noop, svg: noop, image: noop }),
+    "gpui-base": synthetic({ h_flex: noop, v_flex: noop }),
+    herdr: synthetic({
+      theme: noop, run: noop, props: () => ({}), shared: noop, setShared: noop, updates: noop, notify: noop, playSound: noop,
+      window: () => windowState,
+      layout: () => ({ id: "root", children: [{ id: "sidebar", size: { px: sidebarPx } }] }),
+      exec: async (cmd, args) => {
+        execs.push([cmd, args]);
+        return { code: 0, stdout: "{}", stderr: "" };
+      },
+      appHome: () => "/app-home",
+    }),
+    "./date-format.js": synthetic({ formatClock: () => formatClock(now.value) }),
+  };
+  const mod = new vm.SourceTextModule(fs.readFileSync(path.join(baseDir, "main.js"), "utf8"), { context });
+  await mod.link((spec) => modules[spec]);
+  await mod.evaluate();
+  const view = new mod.namespace.default();
+  const cx = { timer: { every: (_ms, fn) => timers.push(fn) }, notify: () => redraws++ };
+  view.init({}, cx);
+  await view._musicPollPromise;
+  timers.forEach((fn) => fn(cx));
+  await view._musicPollPromise;
+  redraws = 0;
+  execs.length = 0;
+  return {
+    execs,
+    redrawsAfter: (date) => {
+      now.value = date;
+      redraws = 0;
+      for (let i = 0; i < 4; i++) timers.forEach((fn) => fn(cx));
+      return redraws;
+    },
+  };
+}
+
+test("the clock redraws only when the text it shows changes", async () => {
+  const at = (h, m, s) => new Date(2026, 10, 5, h, m, s);
+  const windowState = { platform: "macos", visible: true };
+  const wide = await loadChrome({ now: { value: at(9, 0, 0) }, windowState });
+  assert.equal(wide.redrawsAfter(at(9, 0, 0)), 0);
+  assert.equal(wide.redrawsAfter(at(9, 0, 1)), 1);
+
+  const rail = await loadChrome({ now: { value: at(9, 0, 0) }, windowState, sidebarPx: 48 });
+  assert.equal(rail.redrawsAfter(at(9, 0, 1)), 0);
+  assert.equal(rail.redrawsAfter(at(9, 1, 0)), 1);
+});
+
+test("a hidden window neither redraws nor asks for the current song", async () => {
+  const windowState = { platform: "macos", visible: true };
+  const chrome = await loadChrome({ now: { value: new Date(2026, 10, 5, 9, 0, 0) }, windowState });
+  windowState.visible = false;
+  assert.equal(chrome.redrawsAfter(new Date(2026, 10, 5, 9, 5, 0)), 0);
+  assert.equal(chrome.execs.length, 0);
+});

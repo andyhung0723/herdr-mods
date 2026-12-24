@@ -15,15 +15,10 @@ import {
   playSound,
 } from "herdr";
 import { formatClock } from "./date-format.js";
-import { computeDogState } from "./dog-state.js";
 
 const MUSIC_ICON = "mods/enhanced-workspace-chrome/music.svg";
-const EQ_FRAMES = [
-  [5, 11, 7],
-  [11, 5, 10],
-  [7, 12, 5],
-  [10, 7, 11],
-];
+const EQ_FRAMES = ["▃▆▄", "▆▃▆", "▄▇▃", "▆▄▆"];
+const EQ_FRAME_MS = 250;
 
 function resolveProbePath() {
   const h = typeof appHome === "function" ? appHome() : "";
@@ -59,20 +54,18 @@ const stopMouseDown = (_e, mCx) => mCx?.stop_propagation?.();
 export default class EnhancedWorkspaceChrome extends View {
   init(_props, cx) {
     this.asyncCx = cx;
-    this.tickCount = 0;
+    this.shownClock = "";
     this.song = null;
     this.polling = false;
     this.toggleLockUntil = 0;
 
     if (!_props?.footer && !props()?.footer) {
-      // Animation timer: ticks every 250ms for live clock + animated pixel pet + EQ
-      cx.timer.every(250, (timerCx) => {
-        this.tick();
-        timerCx.notify();
-      });
+      cx.timer.every(250, (timerCx) => this.tickClock(timerCx));
 
       // Poll YouTube Music / macOS MediaRemote every 2.5 seconds
-      cx.timer.every(2500, (timerCx) => this.pollMusic(timerCx));
+      cx.timer.every(2500, (timerCx) => {
+        if (window()?.visible !== false) this.pollMusic(timerCx);
+      });
       this.pollMusic(cx);
     }
   }
@@ -140,12 +133,14 @@ export default class EnhancedWorkspaceChrome extends View {
     }
   }
 
-  tick() {
-    this.tickCount = (this.tickCount + 1) % 48; // 48 ticks * 250ms = 12-second behavioral loop
-  }
-
-  getDogState() {
-    return computeDogState(this.tickCount);
+  // A redraw repaints the whole window, so only ask for one when the text differs
+  tickClock(cx) {
+    if (window()?.visible === false) return;
+    const { hm, time } = formatClock(new Date());
+    const text = narrow() ? hm : time;
+    if (text === this.shownClock) return;
+    this.shownClock = text;
+    cx.notify();
   }
 
   bark(cx) {
@@ -183,7 +178,6 @@ export default class EnhancedWorkspaceChrome extends View {
     const hasSong = Boolean(song && song.active && song.title);
     const isPlaying = Boolean(hasSong && song.playing);
     const doneColor = t.done ?? "#6be6b5";
-    const eqHeights = EQ_FRAMES[(this.tickCount || 0) % EQ_FRAMES.length];
     const tooltipText = hasSong
       ? `${song.title}${song.artist ? ` · ${song.artist}` : ""} (${isPlaying ? "Playing" : "Paused"})\n點擊切換至播放器`
       : "目前沒有播放中的音樂（YouTube Music）\n點擊嘗試喚醒播放器";
@@ -256,21 +250,12 @@ export default class EnhancedWorkspaceChrome extends View {
       // Animated 3-Bar Equalizer when Playing
       .when(isPlaying, (el) =>
         el.child(
-          h_flex()
+          div()
             .id("chrome-music-eq")
-            .h(14)
-            .gap(2)
-            .items_end()
             .flex_none()
-            .children(
-              eqHeights.map((hPx) =>
-                div()
-                  .w(2)
-                  .h(hPx)
-                  .rounded(1)
-                  .bg(doneColor)
-              )
-            )
+            .text_size(9)
+            .text_color(doneColor)
+            .frames(EQ_FRAMES, EQ_FRAME_MS)
         )
       )
       // Play / Pause Control Button
