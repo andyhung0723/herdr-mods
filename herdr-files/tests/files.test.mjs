@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import vm from "node:vm";
 import { chmod, mkdir, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -323,4 +324,79 @@ test("deleting uses the Trash, and without one waits for an explicit permanent d
 
   assert.equal((await deletePath(server.root, "a.txt", server.exec, { permanent: true })).ok, true);
   assert.deepEqual(await readdir(server.root), []);
+});
+
+async function filesPanel() {
+  const execs = [];
+  const sharedState = new Map();
+  const place = { folder: "/work/one" };
+  const context = vm.createContext({});
+  const synthetic = (values) =>
+    new vm.SyntheticModule(Object.keys(values), function () {
+      for (const [name, value] of Object.entries(values)) this.setExport(name, value);
+    }, { context });
+  const none = () => null;
+  const input = () => ({ value: () => "new-name", set_selected_range: none, on: none, focus: none });
+  const loose = (names, extra = {}) => synthetic({ ...Object.fromEntries(names.map((name) => [name, none])), ...extra });
+  const source = await readFile(new URL("../mods/enhanced-files/main.js", import.meta.url), "utf8");
+  const mod = new vm.SourceTextModule(source, { context });
+  const importsOf = (from) =>
+    source.match(new RegExp(`import \\{([^}]*)\\} from "${from}"`))[1].split(",").map((name) => name.trim()).filter(Boolean);
+  const modules = {
+    "gpui-kit": loose(importsOf("gpui-kit"), { View: class {} }),
+    "gpui-base": loose(importsOf("gpui-base"), { InputState: { new: input } }),
+    herdr: loose(importsOf("herdr"), {
+      props: () => ({}),
+      panes: () => [],
+      focused: () => ({}),
+      spaces: () => [{ id: "s", active: true, folder: place.folder }],
+      shared: (key) => sharedState.get(key) ?? null,
+      setShared: (key, value) => sharedState.set(key, value),
+      exec: async (cmd, args) => (execs.push([cmd, args]), { code: 0, stdout: "", stderr: "" }),
+      watchFolder: () => new Promise(() => {}),
+    }),
+    "./fs-actions.js": synthetic(await import("../mods/enhanced-files/fs-actions.js")),
+    "./git-marks.js": synthetic({ readGitMarks }),
+  };
+  await mod.link((name) => modules[name]);
+  await mod.evaluate();
+
+  const timers = [];
+  const cx = { focus_handle: () => ({ focus: none }), notify: none, spawn: (fn) => fn(cx), timer: { every: (_ms, fn) => timers.push(fn), after: none } };
+  const view = new mod.namespace.default();
+  view.init({}, cx);
+  return {
+    view, cx, sharedState,
+    tick: () => timers[0](cx),
+    switchTo: (folder) => ((place.folder = folder), timers[0](cx)),
+    changesMade: () => execs.filter(([, args]) => /trash|mv |touch/.test(args[1])).length,
+  };
+}
+
+test("switching projects cancels a delete or rename that was waiting for an answer", async () => {
+  const { view, cx, switchTo, changesMade } = await filesPanel();
+
+  view.promptDelete("package.json", false, cx);
+  switchTo("/work/two");
+  assert.equal(view.confirmDelete, null);
+  await view.executeDelete(cx);
+
+  view.startRename("package.json", false, cx);
+  switchTo("/work/one");
+  await view.submitRename(cx);
+
+  view.startCreate("file", "", cx);
+  switchTo("/work/two");
+  assert.equal(view.creating, null);
+  assert.equal(changesMade(), 0);
+});
+
+test("a menu action is ignored once the panel shows another project", async () => {
+  const { view, sharedState, tick } = await filesPanel();
+  sharedState.set("files.action", { type: "delete", path: "package.json", name: "package.json", root: "/work/two", on: null });
+  tick();
+  assert.equal(view.confirmDelete, null);
+  sharedState.set("files.action", { type: "delete", path: "package.json", name: "package.json", root: "/work/one", on: null });
+  tick();
+  assert.equal(view.confirmDelete.path, "package.json");
 });

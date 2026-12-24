@@ -134,8 +134,8 @@ export default class EnhancedFiles extends View {
     // Fast check every 400ms: handles both file actions and immediate terminal CWD changes
     cx.timer.every(400, (timerCx) => {
       const act = shared("files.action");
-      if (act) {
-        setShared("files.action", null);
+      if (act) setShared("files.action", null);
+      if (act && this.shows(act)) {
         if (act.type === "rename") {
           this.startRename(act.path, act.isDir, timerCx);
         } else if (act.type === "delete") {
@@ -207,6 +207,10 @@ export default class EnhancedFiles extends View {
       this.context = { key: next, cwd, on };
       this.root = cwd;
       this.on = on;
+      // Their paths are relative to the project that was just left
+      this.creating = null;
+      this.renaming = null;
+      this.confirmDelete = null;
       this.watched = null;
       this.error = null;
       this.limited = false;
@@ -453,10 +457,11 @@ export default class EnhancedFiles extends View {
     if (!this.confirmDelete) return;
     const { path, isDir, name, permanent = false } = this.confirmDelete;
     this.confirmDelete = null;
+    const from = { root: this.root, on: this.on };
     try {
-      const res = await deletePath(this.root, path, exec, { on: this.on, permanent });
+      const res = await deletePath(from.root, path, exec, { on: from.on, permanent });
       if (res.noTrash) {
-        this.confirmDelete = { path, isDir, name, permanent: true };
+        if (this.shows(from)) this.confirmDelete = { path, isDir, name, permanent: true };
         return;
       }
       notify({ title: permanent ? "已永久刪除" : "已移至垃圾桶", body: name, level: "info" });
@@ -617,14 +622,13 @@ export default class EnhancedFiles extends View {
     return out;
   }
 
+  shows({ root, on }) {
+    return root === this.root && (on || null) === (this.on || null);
+  }
+
   isCut(path) {
     const clipboard = shared("files.clipboard");
-    return (
-      clipboard?.action === "cut" &&
-      clipboard.path === path &&
-      clipboard.root === this.root &&
-      (clipboard.on || null) === (this.on || null)
-    );
+    return clipboard?.action === "cut" && clipboard.path === path && this.shows(clipboard);
   }
 
   // --- Render Context Menu as a native Popup Overlay ---
@@ -640,6 +644,8 @@ export default class EnhancedFiles extends View {
     // Entries saved by an older version don't say which project they came from
     const saved = shared("files.clipboard");
     const clipboard = saved?.root ? saved : null;
+
+    const request = (action) => setShared("files.action", { ...action, root, on });
 
     const item = (iconName, label, shortcut, action, danger = false, disabled = false) =>
       h_flex()
@@ -679,10 +685,10 @@ export default class EnhancedFiles extends View {
         }
       })
       .child(item("file-plus", "New File…", "", () => {
-        setShared("files.action", { type: "create", itemType: "file", parentDir: parentFolder });
+        request({ type: "create", itemType: "file", parentDir: parentFolder });
       }))
       .child(item("folder-plus", "New Folder…", "", () => {
-        setShared("files.action", { type: "create", itemType: "folder", parentDir: parentFolder });
+        request({ type: "create", itemType: "folder", parentDir: parentFolder });
       }))
       .child(divider())
       .when(Boolean(path), el =>
@@ -724,10 +730,10 @@ export default class EnhancedFiles extends View {
           }))
           .child(divider())
           .child(item("edit", "Rename…", "F2", () => {
-            setShared("files.action", { type: "rename", path, isDir, name });
+            request({ type: "rename", path, isDir, name });
           }))
           .child(item("trash", "Delete", "⌫", () => {
-            setShared("files.action", { type: "delete", path, isDir, name });
+            request({ type: "delete", path, isDir, name });
           }, true))
           .child(divider())
       )
