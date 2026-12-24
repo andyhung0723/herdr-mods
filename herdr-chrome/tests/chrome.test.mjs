@@ -281,6 +281,7 @@ test("enhanced-workspace-chrome renders integrated #chrome-music-player, #chrome
   assert.ok(player, "Should render #chrome-music-player");
   assert.ok(toggle, "Should render #chrome-music-toggle");
   assert.ok(eq, "Should render #chrome-music-eq while playing");
+  assert.equal(eq._children.length, 3, "Equalizer has three separate bars");
   assert.ok(collectText(player).includes("アイドル"));
   assert.ok(collectText(player).includes("YOASOBI"));
   assert.equal(typeof toggle._onMouseDown, "function", "#chrome-music-toggle should stop left mouse_down propagation");

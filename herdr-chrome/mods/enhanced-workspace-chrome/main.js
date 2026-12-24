@@ -17,8 +17,11 @@ import {
 import { formatClock } from "./date-format.js";
 
 const MUSIC_ICON = "mods/enhanced-workspace-chrome/music.svg";
-const EQ_FRAMES = ["▃▆▄", "▆▃▆", "▄▇▃", "▆▄▆"];
-const EQ_FRAME_MS = 250;
+const EQ_BARS = [
+  { from: 4, to: 10, period: 700 },
+  { from: 12, to: 5, period: 900 },
+  { from: 5, to: 11, period: 550 },
+];
 
 function resolveProbePath() {
   const h = typeof appHome === "function" ? appHome() : "";
@@ -250,12 +253,13 @@ export default class EnhancedWorkspaceChrome extends View {
       // Animated 3-Bar Equalizer when Playing
       .when(isPlaying, (el) =>
         el.child(
-          div()
+          h_flex()
             .id("chrome-music-eq")
+            .h(14)
+            .gap(2)
+            .items_end()
             .flex_none()
-            .text_size(9)
-            .text_color(doneColor)
-            .frames(EQ_FRAMES, EQ_FRAME_MS)
+            .children(EQ_BARS.map((swing) => div().w(2).rounded(1).bg(doneColor).loop("height", swing)))
         )
       )
       // Play / Pause Control Button
