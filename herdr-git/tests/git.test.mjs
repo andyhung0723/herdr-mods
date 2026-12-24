@@ -339,7 +339,7 @@ test("getGitRefs safely parses branches, remotes, tags, and stashes", async () =
       if (args.includes("stash")) {
         return {
           code: 0,
-          stdout: "stash@{0}: WIP on main: 283ef88 fix\n",
+          stdout: `${"b".repeat(40)}\tWIP on main: 283ef88 fix\n`,
         };
       }
       return { code: 0, stdout: "" };
@@ -363,7 +363,7 @@ test("getGitRefs safely parses branches, remotes, tags, and stashes", async () =
   assert.equal(refs.tags[0].name, "v2.0.0");
 
   assert.equal(refs.stashes.length, 1);
-  assert.equal(refs.stashes[0].id, "stash@{0}");
+  assert.deepEqual({ ...refs.stashes[0] }, { id: "stash@{0}", hash: "b".repeat(40), message: "WIP on main: 283ef88 fix" });
 });
 
 test("EnhancedGit view supports Fork navigation tabs (changes, graph, branches, stashes)", async () => {
@@ -802,7 +802,8 @@ test("a dropped stash can be brought back with the command that is shown", async
   await write("a.txt", "stashed work");
   await run("stash", "push", "-qm", "wip");
 
-  const res = await git.gitStashDrop(repo, null, "stash@{0}");
+  const [stash] = (await git.getGitRefs(repo, null)).stashes;
+  const res = await git.gitStashDrop(repo, null, stash);
   assert.equal(await run("stash", "list"), "");
   assert.match(res.undoCommand, /^git stash store [0-9a-f]{40}$/);
 
@@ -811,34 +812,70 @@ test("a dropped stash can be brought back with the command that is shown", async
   assert.equal(await read("a.txt"), "stashed work");
 });
 
-test("Drop runs on the second click of the same row and shows how to undo it", async () => {
-  const hash = "a".repeat(40);
+async function threeStashes() {
+  const box = await repoSandbox({ "a.txt": "a", "b.txt": "b", "c.txt": "c" });
+  for (const name of ["a", "b", "c"]) {
+    await box.write(`${name}.txt`, `${name} work`);
+    await box.run("stash", "push", "-qm", name);
+  }
+  const { stashes } = await box.git.getGitRefs(box.repo, null);
+  return { ...box, stashNamed: (name) => stashes.find((s) => s.message.endsWith(`: ${name}`)) };
+}
+
+test("popping a stash takes the one that was picked, not the newest", async () => {
+  const { repo, run, git, read, stashNamed } = await threeStashes();
+  assert.equal((await git.gitStashPop(repo, null, stashNamed("a"))).code, 0);
+  assert.deepEqual([await read("a.txt"), await read("c.txt")], ["a work", "c"]);
+  assert.deepEqual((await run("stash", "list", "--format=%gs")).split("\n"), ["On main: c", "On main: b"]);
+});
+
+test("a stash that moved since it was listed is left alone", async () => {
+  const { repo, run, git, read, stashNamed } = await threeStashes();
+  await run("stash", "drop", "-q", "stash@{0}");
+  for (const action of [git.gitStashPop, git.gitStashApply, git.gitStashDrop]) {
+    const res = await action(repo, null, stashNamed("b"));
+    assert.notEqual(res.code, 0);
+    assert.match(res.stderr, /list changed/);
+  }
+  assert.deepEqual([await read("a.txt"), await read("b.txt")], ["a", "b"]);
+  assert.deepEqual((await run("stash", "list", "--format=%gs")).split("\n"), ["On main: b", "On main: a"]);
+});
+
+test("the buttons act on their own row, and Drop asks for a second click", async () => {
+  const stashes = ["a", "b"].map((c, i) => ({ id: `stash@{${i}}`, hash: c.repeat(40), message: c }));
   const events = [];
   const { View, cx } = await harness({
     notify: (n) => events.push(["toast", n]),
     exec: async (cmd, args) => {
       events.push(["exec", cmd, args]);
-      return { code: 0, stdout: args.includes("drop") ? `Dropped stash@{1} (${hash})` : "", stderr: "" };
+      const listed = stashes.find((s) => args.includes("rev-parse") && args.includes(s.id));
+      return { code: 0, stdout: listed ? `${listed.hash}\n` : "", stderr: "" };
     },
   });
   const view = new View();
   view.init({}, cx);
   view.status = { isRepo: true };
-  const drops = () => events.filter((e) => e[0] === "exec" && e[2].includes("drop")).length;
-  const click = async (id) => {
-    view.doStashDrop(id, cx);
+  const ran = (command) =>
+    events.filter((e) => e[0] === "exec" && e[2][0] === "stash" && e[2][1] === command).map((e) => e[2][2]);
+  const click = async (method, stash) => {
+    view[method](stash, cx);
     await new Promise((r) => setTimeout(r, 10));
     view.status = { isRepo: true };
   };
 
-  await click("stash@{0}");
-  await click("stash@{1}");
-  assert.equal(drops(), 0);
-  await click("stash@{1}");
-  assert.equal(drops(), 1);
-  assert.match(events.find((e) => e[0] === "toast")[1].body, new RegExp(`git stash store ${hash}`));
-  await click("stash@{1}");
-  assert.equal(drops(), 1);
+  await click("doStashPop", stashes[1]);
+  assert.deepEqual(ran("pop"), ["stash@{1}"]);
+  await click("doStashApply", stashes[1]);
+  assert.deepEqual(ran("apply"), ["stash@{1}"]);
+
+  await click("doStashDrop", stashes[0]);
+  await click("doStashDrop", stashes[1]);
+  assert.deepEqual(ran("drop"), []);
+  await click("doStashDrop", stashes[1]);
+  assert.deepEqual(ran("drop"), ["stash@{1}"]);
+  assert.match(events.find((e) => e[0] === "toast")[1].body, new RegExp(`git stash store ${stashes[1].hash}`));
+  await click("doStashDrop", stashes[1]);
+  assert.equal(ran("drop").length, 1);
 });
 
 test("on a machine without a Trash, Discard asks again before losing the file", async () => {

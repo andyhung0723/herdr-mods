@@ -686,21 +686,21 @@ export default class EnhancedGit extends View {
     this.runAction(() => gitStash(this.repoRoot(), this.on, "Herdr stash"), "Stashed current changes", cx);
   }
 
-  doStashPop(cx) {
-    this.runAction(() => gitStashPop(this.repoRoot(), this.on), "Applied stashed changes", cx);
+  doStashPop(stash, cx) {
+    this.runAction(() => gitStashPop(this.repoRoot(), this.on, stash), `Popped ${stash.id}`, cx);
   }
 
-  doStashApply(stashId, cx) {
-    this.runAction(() => gitStashApply(this.repoRoot(), this.on, stashId), `Applied ${stashId}`, cx);
+  doStashApply(stash, cx) {
+    this.runAction(() => gitStashApply(this.repoRoot(), this.on, stash), `Applied ${stash.id}`, cx);
   }
 
-  doStashDrop(stashId, cx) {
-    if (!this.confirmed(`drop:${stashId}`, cx)) return;
+  doStashDrop(stash, cx) {
+    if (!this.confirmed(`drop:${stash.hash}`, cx)) return;
     this.runAction(
-      () => gitStashDrop(this.repoRoot(), this.on, stashId),
+      () => gitStashDrop(this.repoRoot(), this.on, stash),
       ({ undoCommand }) => {
-        if (undoCommand) notify({ title: `Dropped ${stashId}`, body: `Undo: ${undoCommand}`, level: "info" });
-        return `Dropped ${stashId}`;
+        notify({ title: `Dropped ${stash.id}`, body: `Undo: ${undoCommand}`, level: "info" });
+        return `Dropped ${stash.id}`;
       },
       cx
     );
@@ -2290,7 +2290,7 @@ export default class EnhancedGit extends View {
                         .cursor_pointer()
                         .text_size(10.5)
                         .text_color(t.foreground)
-                        .on_click((_e, cx) => this.doStashApply(s.id, cx))
+                        .on_click((_e, cx) => this.doStashApply(s, cx))
                         .child("Apply")
                     )
                     .child(
@@ -2303,7 +2303,7 @@ export default class EnhancedGit extends View {
                         .cursor_pointer()
                         .text_size(10.5)
                         .text_color(t.foreground)
-                        .on_click((_e, cx) => this.doStashPop(cx))
+                        .on_click((_e, cx) => this.doStashPop(s, cx))
                         .child("Pop")
                     )
                     .child(
@@ -2315,8 +2315,8 @@ export default class EnhancedGit extends View {
                         .cursor_pointer()
                         .text_size(10.5)
                         .text_color(t.ansi1)
-                        .on_click((_e, cx) => this.doStashDrop(s.id, cx))
-                        .child(this.armed === `drop:${s.id}` ? "Confirm?" : "Drop")
+                        .on_click((_e, cx) => this.doStashDrop(s, cx))
+                        .child(this.armed === `drop:${s.hash}` ? "Confirm?" : "Drop")
                     )
                 )
             )

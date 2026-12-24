@@ -539,24 +539,24 @@ export async function gitStash(cwd, on, message = "Herdr stash") {
   return exec("git", ["stash", "push", "-m", message], { cwd: repoCwd, on });
 }
 
-export async function gitStashPop(cwd, on) {
+// stash@{N} is only a position: after another push, pop or drop it names a different stash
+async function runOnStash(command, cwd, on, { id, hash }) {
   const repoCwd = (await resolveRepoRoot(cwd, on)) || cwd;
-  return exec("git", ["stash", "pop"], { cwd: repoCwd, on });
+  const current = await exec("git", ["rev-parse", "--quiet", "--verify", id], { cwd: repoCwd, on });
+  if (!hash || current.stdout?.trim() !== hash) {
+    return { code: 1, stdout: "", stderr: `The stash list changed, so ${id} was left alone. Try again.` };
+  }
+  return exec("git", ["stash", command, id], { cwd: repoCwd, on });
 }
 
-export async function gitStashApply(cwd, on, stashId) {
-  const repoCwd = (await resolveRepoRoot(cwd, on)) || cwd;
-  const args = stashId ? ["stash", "apply", stashId] : ["stash", "apply"];
-  return exec("git", args, { cwd: repoCwd, on });
-}
+export const gitStashPop = (cwd, on, stash) => runOnStash("pop", cwd, on, stash);
+
+export const gitStashApply = (cwd, on, stash) => runOnStash("apply", cwd, on, stash);
 
 /** Drops a stash; `undoCommand` brings it back until git cleans up unreachable commits. */
-export async function gitStashDrop(cwd, on, stashId) {
-  const repoCwd = (await resolveRepoRoot(cwd, on)) || cwd;
-  const args = stashId ? ["stash", "drop", stashId] : ["stash", "drop"];
-  const res = await exec("git", args, { cwd: repoCwd, on });
-  const [, hash] = /\(([0-9a-f]{40,64})\)/.exec(res.stdout ?? "") ?? [];
-  return { ...res, undoCommand: hash ? `git stash store ${hash}` : null };
+export async function gitStashDrop(cwd, on, stash) {
+  const res = await runOnStash("drop", cwd, on, stash);
+  return { ...res, undoCommand: `git stash store ${stash.hash}` };
 }
 
 export async function gitCheckout(cwd, on, branch) {
@@ -583,7 +583,7 @@ export async function getGitRefs(cwd, on) {
     git(["for-each-ref", "--format=%(refname:short)\t%(upstream:track)\t%(HEAD)", "refs/heads"]).catch(() => ({ code: 1, stdout: "" })),
     git(["for-each-ref", "--format=%(refname:short)", "refs/remotes"]).catch(() => ({ code: 1, stdout: "" })),
     git(["tag", "--list", "--sort=-creatordate", "-n1"]).catch(() => ({ code: 1, stdout: "" })),
-    git(["stash", "list"]).catch(() => ({ code: 1, stdout: "" })),
+    git(["stash", "list", "--format=%H%x09%gs"]).catch(() => ({ code: 1, stdout: "" })),
   ]);
 
   const branches = [];
@@ -635,14 +635,9 @@ export async function getGitRefs(cwd, on) {
 
   const stashes = [];
   if (stashesRes.code === 0 && stashesRes.stdout) {
-    for (const line of stashesRes.stdout.split("\n")) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      const colonIdx = trimmed.indexOf(":");
-      const id = colonIdx > 0 ? trimmed.slice(0, colonIdx) : trimmed;
-      const message = colonIdx > 0 ? trimmed.slice(colonIdx + 1).trim() : "";
-      stashes.push({ id, message });
-      if (stashes.length >= 25) break;
+    for (const line of stashesRes.stdout.trim().split("\n").slice(0, 25)) {
+      const [hash, message = ""] = line.split("\t");
+      stashes.push({ id: `stash@{${stashes.length}}`, hash, message });
     }
   }
 
