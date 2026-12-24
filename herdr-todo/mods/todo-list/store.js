@@ -381,11 +381,13 @@ export function resolveAvailableAgents(preferredAddress = null) {
     });
   }
 
-  // Fallback to focused terminal pane if user runs a shell/agent without OSC status
+  // An agent can run without reporting a status. A plain shell must never become a target:
+  // `hc send` presses Enter, so the task text would run as commands.
   const focusedTerm = f?.agent || f?.terminal;
-  if (focusedTerm && !seenAddresses.has(focusedTerm)) {
+  const focusedPane = paneByTerminal.get(focusedTerm) || paneById.get(f?.pane);
+  if (focusedTerm && !seenAddresses.has(focusedTerm) && (f?.agent || focusedPane?.program?.agent)) {
     seenAddresses.add(focusedTerm);
-    const pane = paneByTerminal.get(focusedTerm) || paneById.get(f?.pane);
+    const pane = focusedPane;
     const spaceName = spaceById.get(f?.space)?.name || "";
     const paneProg = pane?.program?.name || "Terminal";
     const progName = isTellingTitle(pane?.title, paneProg, pane?.program?.key)
@@ -404,7 +406,7 @@ export function resolveAvailableAgents(preferredAddress = null) {
       tab: f?.tab || pane?.tab || null,
       cwd: pane?.cwd || f?.cwd || null,
       isFocused: true,
-      isAgent: false,
+      isAgent: true,
     });
   }
 

@@ -1,7 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
-import { readFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 async function harness(overrides = {}) {
   const events = [];
@@ -629,3 +632,85 @@ test("fixPrCommentsWithAgent fetches unresolved review threads and dispatches to
 
 
 
+
+test("GitHub text is never sent to a focused plain shell", async () => {
+  const { dispatch, events } = await harness({
+    focused: () => ({ space: "s1", tab: "tab1", pane: "p1", terminal: "t9", agent: null }),
+    panes: () => [{ pane: "p1", terminal: "t9", tab: "tab1", program: { key: "shell", name: "zsh", shell: true, agent: false } }],
+  });
+  const clipboard = [];
+  const cx = { write_to_clipboard: (text) => clipboard.push(text) };
+
+  assert.equal(dispatch.resolveAvailableAgents().selected, null);
+  const byFocus = await dispatch.sendPromptToAgent("`whoami`", { cx });
+  const byStaleTarget = await dispatch.sendPromptToAgent("`whoami`", { targetAddress: "t9", cx });
+
+  assert.equal(byFocus.delivered, "clipboard");
+  assert.equal(byStaleTarget.delivered, "clipboard");
+  assert.equal(events.filter((e) => e[0] === "hc").length, 0);
+});
+
+test("a failed probe reports its error instead of dispatching an empty prompt", async () => {
+  const { View, cx, events } = await harness({
+    exec: async (cmd) =>
+      cmd === "python3" ? { code: 0, stdout: JSON.stringify({ ok: false, error: "HTTP 404" }) } : { code: 0, stdout: "" },
+  });
+  const view = new View();
+  view.init({}, cx);
+
+  await view.reviewPrWithAgent({ number: 7, title: "x", headRefName: "y", author: { login: "z" } }, cx);
+
+  assert.match(view.githubAgentPrompt, /HTTP 404/);
+  assert.equal(events.filter((e) => e[0] === "hc").length, 0);
+});
+
+test("enhanced-git and github-hub ship the same agent_dispatch.js", async () => {
+  const read = (path) => readFile(new URL(path, import.meta.url), "utf8");
+  assert.equal(
+    await read("../mods/enhanced-git/agent_dispatch.js"),
+    await read("../../herdr-github/mods/github-hub/agent_dispatch.js")
+  );
+});
+
+const GIT_ENV = {
+  PATH: process.env.PATH,
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com",
+  GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com",
+};
+const realExec = (cmd, args, { cwd } = {}) =>
+  new Promise((resolve) =>
+    execFile(cmd, args, { cwd, env: GIT_ENV }, (err, stdout, stderr) => resolve({ code: err ? 1 : 0, stdout, stderr }))
+  );
+
+async function cloneWithRemoteBranch(branch) {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), "enhanced-git-")));
+  const run = async (cwd, ...args) => {
+    const res = await realExec("git", args, { cwd });
+    assert.equal(res.code, 0, res.stderr);
+    return res.stdout.trim();
+  };
+  await run(dir, "init", "-q", "-b", "main", "origin");
+  await writeFile(join(dir, "origin", branch), "a file named like the branch\n");
+  await run(join(dir, "origin"), "add", ".");
+  await run(join(dir, "origin"), "commit", "-qm", "init");
+  await run(join(dir, "origin"), "branch", branch);
+  await run(dir, "clone", "-q", "origin", "clone");
+  return { clone: join(dir, "clone"), run };
+}
+
+test("checking out a remote branch lands on a local tracking branch, not a detached HEAD", async () => {
+  const { clone, run } = await cloneWithRemoteBranch("feat");
+  const { git } = await harness({ exec: realExec });
+  const [remote] = (await git.getGitRefs(clone, null)).remotes.filter((r) => r.branch === "feat");
+
+  const first = await git.gitCheckoutRemote(clone, null, remote);
+  assert.equal(first.code, 0, first.stderr);
+  assert.equal(await run(clone, "symbolic-ref", "--short", "HEAD"), "feat");
+  assert.equal(await run(clone, "rev-parse", "--abbrev-ref", "feat@{upstream}"), "origin/feat");
+
+  await run(clone, "checkout", "-q", "main");
+  const again = await git.gitCheckoutRemote(clone, null, remote);
+  assert.equal(again.code, 0, again.stderr);
+  assert.equal(await run(clone, "symbolic-ref", "--short", "HEAD"), "feat");
+});

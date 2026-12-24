@@ -9,6 +9,9 @@ import {
   resolveAvailableAgents,
   sendPromptToAgent,
   formatPrCommentsPrompt,
+  formatPrReviewPrompt,
+  formatCiFixPrompt,
+  formatIssuePrompt,
 } from "./agent_dispatch.js";
 
 const MOD = "github-hub";
@@ -85,6 +88,12 @@ export default class GitHubHub extends View {
     return JSON.parse(res.stdout || "{}");
   }
 
+  async runProbeOrThrow(args) {
+    const data = await this.runProbe(args);
+    if (!data.ok) throw new Error(data.error || "GitHub probe failed");
+    return data;
+  }
+
   refreshAll(cx) {
     if (this.inflightRefresh) return this.inflightRefresh;
     this.inflightRefresh = this._doRefreshAll(cx).finally(() => {
@@ -137,13 +146,13 @@ export default class GitHubHub extends View {
 
   async loadActiveTabData() {
     if (this.activeTab === "prs") {
-      const res = await this.runProbe(["--action", "prs"]);
+      const res = await this.runProbeOrThrow(["--action", "prs"]);
       this.prs = res.prs || [];
     } else if (this.activeTab === "runs") {
-      const res = await this.runProbe(["--action", "runs"]);
+      const res = await this.runProbeOrThrow(["--action", "runs"]);
       this.runs = res.runs || [];
     } else if (this.activeTab === "issues") {
-      const res = await this.runProbe(["--action", "issues"]);
+      const res = await this.runProbeOrThrow(["--action", "issues"]);
       this.issues = res.issues || [];
     }
   }
@@ -170,7 +179,7 @@ export default class GitHubHub extends View {
   async dispatchPrompt(text, label, cx) {
     const { selected } = this.getTargetAgent();
     const res = await sendPromptToAgent(text, {
-      targetAddress: selected?.address || this.targetAgentAddress,
+      targetAddress: selected?.address,
       fallbackCopy: true,
       cx,
     });
@@ -179,7 +188,7 @@ export default class GitHubHub extends View {
     } else if (res.delivered === "clipboard") {
       this.agentPromptMessage = `📋 Copied ${label} to clipboard (no active Agent)`;
     } else {
-      this.error = res.error || `Failed to dispatch ${label}`;
+      this.agentPromptMessage = res.error || `Failed to dispatch ${label}`;
     }
     cx?.notify?.();
     return res;
@@ -193,14 +202,10 @@ export default class GitHubHub extends View {
     this.actionInflight = `pr-${pr.number}`;
     cx?.notify?.();
     try {
-      const diffData = await this.runProbe(["--action", "pr-diff", "--pr", String(pr.number)]);
-      const diffSnippet = diffData.diff ? `\n\n\`\`\`diff\n${diffData.diff}\n\`\`\`` : "";
-      const prompt = `Please review Pull Request #${pr.number}: "${pr.title}" (branch: ${pr.headRefName}) from ${pr.author?.login}.\n` +
-        `Check for potential bugs, security concerns, test coverage, and code quality.${diffSnippet}`;
-
-      await this.dispatchPrompt(prompt, `PR #${pr.number} Review`, cx);
+      const diffData = await this.runProbeOrThrow(["--action", "pr-diff", "--pr", String(pr.number)]);
+      await this.dispatchPrompt(formatPrReviewPrompt(pr, diffData.diff), `PR #${pr.number} Review`, cx);
     } catch (e) {
-      this.error = `Failed to prepare PR review: ${e.message}`;
+      this.agentPromptMessage = `Failed to prepare PR review: ${e.message}`;
     } finally {
       this.actionInflight = null;
       cx?.notify?.();
@@ -211,16 +216,16 @@ export default class GitHubHub extends View {
     this.actionInflight = `pr-comments-${pr.number}`;
     cx?.notify?.();
     try {
-      const data = await this.runProbe(["--action", "pr-comments", "--pr", String(pr.number)]);
+      const data = await this.runProbeOrThrow(["--action", "pr-comments", "--pr", String(pr.number)]);
       const threads = data.threads || [];
       if (threads.length === 0) {
         this.agentPromptMessage = `✅ PR #${pr.number} has no unresolved review threads`;
       } else {
-        const prompt = formatPrCommentsPrompt(pr, threads);
+        const prompt = formatPrCommentsPrompt(pr, threads, { truncated: data.truncated });
         await this.dispatchPrompt(prompt, `PR #${pr.number} (${threads.length} unresolved comments)`, cx);
       }
     } catch (e) {
-      this.error = `Failed to fetch PR comments: ${e.message}`;
+      this.agentPromptMessage = `Failed to fetch PR comments: ${e.message}`;
     } finally {
       this.actionInflight = null;
       cx?.notify?.();
@@ -231,14 +236,10 @@ export default class GitHubHub extends View {
     this.actionInflight = `run-${run.databaseId}`;
     cx?.notify?.();
     try {
-      const logData = await this.runProbe(["--action", "failed-log", "--run-id", String(run.databaseId)]);
-      const failedLog = logData.log ? `\n\n\`\`\`\n${logData.log}\n\`\`\`` : "";
-      const prompt = `GitHub Actions workflow "${run.workflowName || run.name}" failed on branch "${run.headBranch}" (Run ID: ${run.databaseId}).\n` +
-        `Here is the failed log output:${failedLog}\n\nPlease analyze the root cause and fix the failing code.`;
-
-      await this.dispatchPrompt(prompt, `CI Fix (#${run.databaseId})`, cx);
+      const logData = await this.runProbeOrThrow(["--action", "failed-log", "--run-id", String(run.databaseId)]);
+      await this.dispatchPrompt(formatCiFixPrompt(run, logData.log), `CI Fix (#${run.databaseId})`, cx);
     } catch (e) {
-      this.error = `Failed to get failed CI log: ${e.message}`;
+      this.agentPromptMessage = `Failed to get failed CI log: ${e.message}`;
     } finally {
       this.actionInflight = null;
       cx?.notify?.();
@@ -246,11 +247,7 @@ export default class GitHubHub extends View {
   }
 
   startIssueWithAgent(issue, cx) {
-    const prompt = `Please work on GitHub Issue #${issue.number}: "${issue.title}".\n` +
-      `URL: ${issue.url}\n` +
-      `Please create an appropriate feature/fix branch, implement the required changes, and verify with tests.`;
-
-    return this.dispatchPrompt(prompt, `Issue #${issue.number}`, cx);
+    return this.dispatchPrompt(formatIssuePrompt(issue), `Issue #${issue.number}`, cx);
   }
 
   render(cx) {

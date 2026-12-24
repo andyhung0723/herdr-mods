@@ -84,7 +84,18 @@ def get_git_repo_info(cwd: str) -> tuple[str | None, str | None]:
         return None, None
 
 
-def query_graphql(gh: str, owner: str, name: str) -> dict | None:
+def run_gh_json(argv: list[str]) -> tuple[dict | list | None, str | None]:
+    """Run a gh command; returns (parsed output, None) or (None, error)."""
+    try:
+        res = subprocess.run(argv, capture_output=True, text=True, timeout=6)
+        if res.returncode != 0:
+            return None, res.stderr.strip() or f"gh exited with code {res.returncode}"
+        return json.loads(res.stdout), None
+    except (OSError, subprocess.SubprocessError, ValueError) as e:
+        return None, str(e)
+
+
+def query_graphql(gh: str, owner: str, name: str) -> tuple[dict | None, str | None]:
     """Fetch PRs and Issues in a single GraphQL query (under 0.7s)."""
     gql = """
     query($owner: String!, $name: String!) {
@@ -118,39 +129,19 @@ def query_graphql(gh: str, owner: str, name: str) -> dict | None:
       }
     }
     """
-    try:
-        res = subprocess.run(
-            [gh, "api", "graphql", "-f", f"query={gql}", "-F", f"owner={owner}", "-F", f"name={name}"],
-            capture_output=True,
-            text=True,
-            timeout=6,
-        )
-        if res.returncode == 0 and res.stdout.strip():
-            return json.loads(res.stdout.strip())
-    except Exception:
-        pass
-    return None
+    return run_gh_json([gh, "api", "graphql", "-f", f"query={gql}", "-f", f"owner={owner}", "-f", f"name={name}"])
 
 
-def query_runs(gh: str, repo: str) -> list:
+def query_runs(gh: str, repo: str) -> tuple[list | None, str | None]:
     """Fetch recent GitHub Actions runs."""
-    try:
-        res = subprocess.run(
-            [
-                gh, "run", "list",
-                "-R", repo,
-                "--limit", "10",
-                "--json", "databaseId,name,status,conclusion,headBranch,url,workflowName,event,createdAt",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=6,
-        )
-        if res.returncode == 0 and res.stdout.strip():
-            return json.loads(res.stdout.strip())
-    except Exception:
-        pass
-    return []
+    return run_gh_json(
+        [
+            gh, "run", "list",
+            "-R", repo,
+            "--limit", "10",
+            "--json", "databaseId,name,status,conclusion,headBranch,url,workflowName,event,createdAt",
+        ]
+    )
 
 
 def action_bundle(gh: str, repo: str, branch: str | None) -> dict:
@@ -160,14 +151,13 @@ def action_bundle(gh: str, repo: str, branch: str | None) -> dict:
         return {"hasRepo": False, "error": f"Invalid repo format: {repo}"}
     owner, name = parts
 
-    gql_future = None
-    runs_future = None
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
         gql_future = executor.submit(query_graphql, gh, owner, name)
         runs_future = executor.submit(query_runs, gh, repo)
 
-    gql_res = gql_future.result() if gql_future else None
-    runs = runs_future.result() if runs_future else []
+    gql_res, error = gql_future.result()
+    runs, runs_error = runs_future.result()
+    runs = runs or []
 
     prs = []
     prs_count = 0
@@ -197,7 +187,8 @@ def action_bundle(gh: str, repo: str, branch: str | None) -> dict:
             ci_latest = runs[0]
 
     return {
-        "ok": True,
+        "ok": error is None,
+        "error": error,
         "hasRepo": True,
         "repo": repo,
         "branch": branch or "main",
@@ -208,6 +199,7 @@ def action_bundle(gh: str, repo: str, branch: str | None) -> dict:
         "issues": issues,
         "issues_count": issues_count,
         "runs": runs,
+        "runs_error": runs_error,
     }
 
 
@@ -219,6 +211,8 @@ def action_failed_log(gh: str, repo: str, run_id: str) -> dict:
             text=True,
             timeout=10,
         )
+        if res.returncode != 0:
+            return {"ok": False, "error": res.stderr.strip() or f"gh exited with code {res.returncode}"}
         log = res.stdout.strip() or res.stderr.strip()
         if len(log) > 6000:
             log = log[-6000:]
@@ -235,12 +229,18 @@ def action_pr_diff(gh: str, repo: str, pr_num: str) -> dict:
             text=True,
             timeout=10,
         )
+        if res.returncode != 0:
+            return {"ok": False, "error": res.stderr.strip() or f"gh exited with code {res.returncode}"}
         diff = res.stdout.strip()
         if len(diff) > 8000:
             diff = diff[:8000] + "\n...[truncated]..."
         return {"ok": True, "diff": diff, "pr": pr_num}
     except Exception as e:
         return {"ok": False, "error": str(e)}
+
+
+def has_next_page(connection: dict | None) -> bool:
+    return bool(((connection or {}).get("pageInfo") or {}).get("hasNextPage"))
 
 
 def action_pr_comments(gh: str, repo: str, pr_num: str) -> dict:
@@ -258,12 +258,14 @@ def action_pr_comments(gh: str, repo: str, pr_num: str) -> dict:
       repository(owner: $owner, name: $name) {
         pullRequest(number: $number) {
           reviewThreads(first: 50) {
+            pageInfo { hasNextPage }
             nodes {
               isResolved
               path
               line
               originalLine
               comments(first: 20) {
+                pageInfo { hasNextPage }
                 nodes {
                   body
                   author { login }
@@ -291,18 +293,15 @@ def action_pr_comments(gh: str, repo: str, pr_num: str) -> dict:
         if res.returncode != 0:
             return {"ok": False, "error": res.stderr.strip() or "gh api graphql failed", "threads": []}
         data = json.loads(res.stdout or "{}")
-        nodes = (
-            data.get("data", {})
-            .get("repository", {})
-            .get("pullRequest", {})
-            .get("reviewThreads", {})
-            .get("nodes", [])
-            or []
+        review_threads = (
+            data.get("data", {}).get("repository", {}).get("pullRequest", {}).get("reviewThreads", {})
         )
+        truncated = has_next_page(review_threads)
         threads = []
-        for node in nodes:
+        for node in review_threads.get("nodes") or []:
             if not node or node.get("isResolved"):
                 continue
+            truncated = truncated or has_next_page(node.get("comments"))
             comments = []
             for c in (node.get("comments", {}) or {}).get("nodes", []) or []:
                 if not c:
@@ -318,7 +317,7 @@ def action_pr_comments(gh: str, repo: str, pr_num: str) -> dict:
                     "line": node.get("line") or node.get("originalLine"),
                     "comments": comments,
                 })
-        return {"ok": True, "pr": pr_num, "threads": threads}
+        return {"ok": True, "pr": pr_num, "threads": threads, "truncated": truncated}
     except Exception as e:
         return {"ok": False, "error": str(e), "threads": []}
 

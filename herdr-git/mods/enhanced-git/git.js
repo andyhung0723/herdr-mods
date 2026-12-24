@@ -540,7 +540,16 @@ export async function gitStashDrop(cwd, on, stashId) {
 
 export async function gitCheckout(cwd, on, branch) {
   const repoCwd = (await resolveRepoRoot(cwd, on)) || cwd;
-  return exec("git", ["checkout", branch], { cwd: repoCwd, on });
+  // "--": a file with the branch's name must not be checked out instead
+  return exec("git", ["checkout", branch, "--"], { cwd: repoCwd, on });
+}
+
+/** Switches to the local branch of a remote one, creating it with tracking if needed. */
+export async function gitCheckoutRemote(cwd, on, { name, branch }) {
+  const repoCwd = (await resolveRepoRoot(cwd, on)) || cwd;
+  const local = await exec("git", ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: repoCwd, on });
+  if (local.code === 0) return gitCheckout(cwd, on, branch);
+  return exec("git", ["checkout", "-b", branch, "--track", name, "--"], { cwd: repoCwd, on });
 }
 
 export async function getGitRefs(cwd, on) {

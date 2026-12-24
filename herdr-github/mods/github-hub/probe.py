@@ -161,6 +161,8 @@ def action_failed_log(gh: str, repo: str, run_id: str) -> dict:
             text=True,
             timeout=10,
         )
+        if res.returncode != 0:
+            return {"ok": False, "error": res.stderr.strip() or f"gh exited with code {res.returncode}"}
         log = res.stdout.strip() or res.stderr.strip()
         # Truncate if excessively long
         if len(log) > 6000:
@@ -178,12 +180,18 @@ def action_pr_diff(gh: str, repo: str, pr_num: str) -> dict:
             text=True,
             timeout=10,
         )
+        if res.returncode != 0:
+            return {"ok": False, "error": res.stderr.strip() or f"gh exited with code {res.returncode}"}
         diff = res.stdout.strip()
         if len(diff) > 8000:
             diff = diff[:8000] + "\n...[truncated]..."
         return {"ok": True, "diff": diff, "pr": pr_num}
     except Exception as e:
         return {"ok": False, "error": str(e)}
+
+
+def has_next_page(connection: dict | None) -> bool:
+    return bool(((connection or {}).get("pageInfo") or {}).get("hasNextPage"))
 
 
 def action_pr_comments(gh: str, repo: str, pr_num: str) -> dict:
@@ -201,12 +209,14 @@ def action_pr_comments(gh: str, repo: str, pr_num: str) -> dict:
       repository(owner: $owner, name: $name) {
         pullRequest(number: $number) {
           reviewThreads(first: 50) {
+            pageInfo { hasNextPage }
             nodes {
               isResolved
               path
               line
               originalLine
               comments(first: 20) {
+                pageInfo { hasNextPage }
                 nodes {
                   body
                   author { login }
@@ -234,18 +244,15 @@ def action_pr_comments(gh: str, repo: str, pr_num: str) -> dict:
         if res.returncode != 0:
             return {"ok": False, "error": res.stderr.strip() or "gh api graphql failed", "threads": []}
         data = json.loads(res.stdout or "{}")
-        nodes = (
-            data.get("data", {})
-            .get("repository", {})
-            .get("pullRequest", {})
-            .get("reviewThreads", {})
-            .get("nodes", [])
-            or []
+        review_threads = (
+            data.get("data", {}).get("repository", {}).get("pullRequest", {}).get("reviewThreads", {})
         )
+        truncated = has_next_page(review_threads)
         threads = []
-        for node in nodes:
+        for node in review_threads.get("nodes") or []:
             if not node or node.get("isResolved"):
                 continue
+            truncated = truncated or has_next_page(node.get("comments"))
             comments = []
             for c in (node.get("comments", {}) or {}).get("nodes", []) or []:
                 if not c:
@@ -261,7 +268,7 @@ def action_pr_comments(gh: str, repo: str, pr_num: str) -> dict:
                     "line": node.get("line") or node.get("originalLine"),
                     "comments": comments,
                 })
-        return {"ok": True, "pr": pr_num, "threads": threads}
+        return {"ok": True, "pr": pr_num, "threads": threads, "truncated": truncated}
     except Exception as e:
         return {"ok": False, "error": str(e), "threads": []}
 

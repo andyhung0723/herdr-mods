@@ -736,3 +736,19 @@ test("view supports drag-and-drop reordering and removes up/down arrow buttons",
   assert.equal(view.dragTaskId, null);
   assert.equal(view.dragOverTaskId, null);
 });
+
+test("a focused plain shell is not offered as an Agent target", async () => {
+  const { store } = await harness({
+    spacesList: [{ id: "sp1", index: 1, name: "playground", folder: "/home/user/playground", active: true, tabs: [] }],
+    panesList: [
+      { pane: "p1", terminal: "t9", tab: "tab1", title: "~/playground", program: { key: "shell", name: "zsh", shell: true, agent: false } },
+    ],
+    agentsList: [],
+    focusedInfo: { space: "sp1", tab: "tab1", pane: "p1", terminal: "t9", agent: null },
+  });
+
+  const { candidates, selected } = store.resolveAvailableAgents("t9");
+
+  assert.equal(candidates.length, 0);
+  assert.equal(selected, null);
+});

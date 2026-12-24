@@ -10,7 +10,7 @@ import {
   getFileDiff, getCommitDiff, gitStageFile, gitUnstageFile,
   gitDiscardFile, gitStageAll, gitUnstageAll, gitCommit,
   gitPush, gitPull, gitFetch, gitStash, gitStashPop,
-  getGitRefs, gitCheckout, gitStashApply, gitStashDrop,
+  getGitRefs, gitCheckout, gitCheckoutRemote, gitStashApply, gitStashDrop,
   parseRefBadge,
 } from "./git.js";
 import {
@@ -18,6 +18,9 @@ import {
   sendPromptToAgent,
   formatDiffReviewPrompt,
   formatPrCommentsPrompt,
+  formatPrReviewPrompt,
+  formatCiFixPrompt,
+  formatIssuePrompt,
 } from "./agent_dispatch.js";
 
 const OVERLAY_KEY = "enhanced-git.open-overlay";
@@ -660,6 +663,10 @@ export default class EnhancedGit extends View {
     this.runAction(() => gitCheckout(this.repoRoot(), this.on, branch), `Checked out ${branch}`, cx);
   }
 
+  doCheckoutRemote(remote, cx) {
+    this.runAction(() => gitCheckoutRemote(this.repoRoot(), this.on, remote), `Checked out ${remote.branch}`, cx);
+  }
+
   switchGitMode(mode, cx) {
     if (this.gitMode === mode) return;
     this.gitMode = mode;
@@ -689,6 +696,12 @@ export default class EnhancedGit extends View {
       throw new Error(res.stderr || `Probe failed with code ${res.code}`);
     }
     return JSON.parse(res.stdout || "{}");
+  }
+
+  async runGithubProbeOrThrow(args) {
+    const data = await this.runGithubProbe(args);
+    if (!data.ok) throw new Error(data.error || "GitHub probe failed");
+    return data;
   }
 
   applyGithubData(data) {
@@ -726,8 +739,9 @@ export default class EnhancedGit extends View {
       spawnCx.spawn(async (scx) => {
         try {
           const data = await this.runGithubProbe(["--action", "bundle"]);
-          this.githubCache.set(cacheKey, { data, time: Date.now() });
           this.applyGithubData(data);
+          if (data.ok) this.githubCache.set(cacheKey, { data, time: Date.now() });
+          else if (data.hasRepo) this.githubError = data.error || "GitHub probe failed";
           resolve(data);
         } catch (e) {
           this.githubError = e.message || String(e);
@@ -870,7 +884,7 @@ export default class EnhancedGit extends View {
     try {
       const { selected } = this.getTargetAgent();
       const res = await sendPromptToAgent(prompt, {
-        targetAddress: selected?.address || this.targetAgentAddress,
+        targetAddress: selected?.address,
         fallbackCopy: true,
         cx: cx || this.asyncCx,
       });
@@ -893,7 +907,7 @@ export default class EnhancedGit extends View {
   async dispatchGithubPrompt(prompt, label, cx) {
     const { selected } = this.getTargetAgent();
     const res = await sendPromptToAgent(prompt, {
-      targetAddress: selected?.address || this.targetAgentAddress,
+      targetAddress: selected?.address,
       fallbackCopy: true,
       cx: cx || this.asyncCx,
     });
@@ -902,7 +916,7 @@ export default class EnhancedGit extends View {
     } else if (res.delivered === "clipboard") {
       this.githubAgentPrompt = `Copied ${label} to clipboard (no active Agent)`;
     } else {
-      this.githubError = res.error || `Failed to dispatch ${label}`;
+      this.githubAgentPrompt = res.error || `Failed to dispatch ${label}`;
     }
     cx?.notify?.();
     return res;
@@ -922,15 +936,10 @@ export default class EnhancedGit extends View {
     return new Promise((resolve) => {
       spawnCx.spawn(async (scx) => {
         try {
-          const diffData = await this.runGithubProbe(["--action", "pr-diff", "--pr", String(pr.number)]);
-          const diffSnippet = diffData.diff ? `\n\n\`\`\`diff\n${diffData.diff}\n\`\`\`` : "";
-          const prompt =
-            `Please review Pull Request #${pr.number}: "${pr.title}" (branch: ${pr.headRefName}) from ${pr.author?.login}.\n` +
-            `Check for potential bugs, security concerns, test coverage, and code quality.${diffSnippet}`;
-
-          await this.dispatchGithubPrompt(prompt, `PR #${pr.number} Review`, scx);
+          const diffData = await this.runGithubProbeOrThrow(["--action", "pr-diff", "--pr", String(pr.number)]);
+          await this.dispatchGithubPrompt(formatPrReviewPrompt(pr, diffData.diff), `PR #${pr.number} Review`, scx);
         } catch (e) {
-          this.githubError = `Failed to prepare PR review: ${e.message}`;
+          this.githubAgentPrompt = `Failed to prepare PR review: ${e.message}`;
         } finally {
           this.githubInflightAction = null;
           scx.notify();
@@ -950,16 +959,16 @@ export default class EnhancedGit extends View {
     return new Promise((resolve) => {
       spawnCx.spawn(async (scx) => {
         try {
-          const data = await this.runGithubProbe(["--action", "pr-comments", "--pr", String(pr.number)]);
+          const data = await this.runGithubProbeOrThrow(["--action", "pr-comments", "--pr", String(pr.number)]);
           const threads = data.threads || [];
           if (threads.length === 0) {
             this.githubAgentPrompt = `PR #${pr.number} has no unresolved review threads`;
           } else {
-            const prompt = formatPrCommentsPrompt(pr, threads);
+            const prompt = formatPrCommentsPrompt(pr, threads, { truncated: data.truncated });
             await this.dispatchGithubPrompt(prompt, `PR #${pr.number} (${threads.length} unresolved comments)`, scx);
           }
         } catch (e) {
-          this.githubError = `Failed to fetch PR comments: ${e.message}`;
+          this.githubAgentPrompt = `Failed to fetch PR comments: ${e.message}`;
         } finally {
           this.githubInflightAction = null;
           scx.notify();
@@ -979,15 +988,10 @@ export default class EnhancedGit extends View {
     return new Promise((resolve) => {
       spawnCx.spawn(async (scx) => {
         try {
-          const logData = await this.runGithubProbe(["--action", "failed-log", "--run-id", String(run.databaseId)]);
-          const failedLog = logData.log ? `\n\n\`\`\`\n${logData.log}\n\`\`\`` : "";
-          const prompt =
-            `GitHub Actions workflow "${run.workflowName || run.name}" failed on branch "${run.headBranch}" (Run ID: ${run.databaseId}).\n` +
-            `Here is the failed log output:${failedLog}\n\nPlease analyze the root cause and fix the failing code.`;
-
-          await this.dispatchGithubPrompt(prompt, `CI Fix (#${run.databaseId})`, scx);
+          const logData = await this.runGithubProbeOrThrow(["--action", "failed-log", "--run-id", String(run.databaseId)]);
+          await this.dispatchGithubPrompt(formatCiFixPrompt(run, logData.log), `CI Fix (#${run.databaseId})`, scx);
         } catch (e) {
-          this.githubError = `Failed to get failed CI log: ${e.message}`;
+          this.githubAgentPrompt = `Failed to get failed CI log: ${e.message}`;
         } finally {
           this.githubInflightAction = null;
           scx.notify();
@@ -998,12 +1002,7 @@ export default class EnhancedGit extends View {
   }
 
   startIssueWithAgent(issue, cx) {
-    const prompt =
-      `Please work on GitHub Issue #${issue.number}: "${issue.title}".\n` +
-      `URL: ${issue.url}\n` +
-      `Please create an appropriate feature/fix branch, implement the required changes, and verify with tests.`;
-
-    return this.dispatchGithubPrompt(prompt, `Issue #${issue.number}`, cx);
+    return this.dispatchGithubPrompt(formatIssuePrompt(issue), `Issue #${issue.number}`, cx);
   }
 
   openOverlayDialog() {
@@ -2106,7 +2105,7 @@ export default class EnhancedGit extends View {
                     .cursor_pointer()
                     .text_size(10.5)
                     .text_color(t.foreground)
-                    .on_click((_e, cx) => this.doCheckout(r.name, cx))
+                    .on_click((_e, cx) => this.doCheckoutRemote(r, cx))
                     .child("Checkout")
                 )
             )
@@ -2994,7 +2993,7 @@ export default class EnhancedGit extends View {
         .justify_center()
         .gap(8)
         .child(icon("play", 20).text_color(t.dim))
-        .child(div().text_size(12).text_color(t.dim).child("No recent workflow runs"));
+        .child(div().text_size(12).text_color(t.dim).child(this.githubStatus?.runs_error || "No recent workflow runs"));
     }
 
     return v_flex()
