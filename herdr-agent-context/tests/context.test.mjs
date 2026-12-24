@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
+import vm from "node:vm";
 
 const rootDir = path.resolve(import.meta.dirname, "..");
 const modDir = path.resolve(rootDir, "mods/enhanced-agent-context");
@@ -85,4 +86,57 @@ test("enhanced-agent-context - main.js implements tab views and responsive narro
   assert.match(content, /isVeryNarrow/);
   assert.match(content, /\.min_w\(0\)/);
   assert.doesNotMatch(content, /overflow_x_scrollbar/);
+});
+
+test("context is collected only while the panel is on screen, and again when it comes back", async () => {
+  const stack = { type: "stack", active: "context", children: [
+    { id: "context", content: { mod: "enhanced-agent-context" } },
+    { id: "todo", content: { mod: "todo-list" } },
+  ] };
+  const windowState = { visible: true };
+  let cwd = "/work/one";
+  const collected = [];
+  const context = vm.createContext({});
+  const synthetic = (values) =>
+    new vm.SyntheticModule(Object.keys(values), function () {
+      for (const [k, v] of Object.entries(values)) this.setExport(k, v);
+    }, { context });
+  const none = () => [];
+  const modules = {
+    "gpui-kit": synthetic({ View: class {}, div: none, svg: none }),
+    "gpui-base": synthetic({ h_flex: none, v_flex: none, TextView: {} }),
+    herdr: synthetic({
+      theme: none, run: none, panes: none, agents: none, terminals: none, notify: none, closeOverlay: none,
+      home: () => "/home", props: () => ({}), focused: () => ({}),
+      spaces: () => [{ active: true, folder: cwd }],
+      layout: () => ({ children: [stack] }),
+      window: () => windowState,
+    }),
+    "./collector.js": synthetic({
+      fetchAgentContext: async (dir) => (collected.push(dir), {}),
+      readRuleContent: none,
+    }),
+  };
+  const mod = new vm.SourceTextModule(fs.readFileSync(path.join(modDir, "main.js"), "utf8"), { context });
+  await mod.link((name) => modules[name]);
+  await mod.evaluate();
+
+  const timers = [];
+  const cx = { timer: { every: (_ms, fn) => timers.push(fn) }, notify() {}, spawn: (fn) => fn(cx), focus_handle: () => ({ focus() {} }) };
+  new mod.namespace.default().init({}, cx);
+  const collectedAfterTick = async () => {
+    collected.length = 0;
+    timers.forEach((fn) => fn(cx));
+    await new Promise((r) => setTimeout(r, 5));
+    return collected.length;
+  };
+
+  assert.ok((await collectedAfterTick()) > 0);
+  stack.active = "todo";
+  cwd = "/work/two";
+  assert.equal(await collectedAfterTick(), 0);
+  stack.active = "context";
+  assert.ok((await collectedAfterTick()) > 0);
+  windowState.visible = false;
+  assert.equal(await collectedAfterTick(), 0);
 });

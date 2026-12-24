@@ -1,6 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex, TextView } from "gpui-base";
-import { theme, run, focused, panes, spaces, agents, terminals, notify, home, layout, closeOverlay, props } from "herdr";
+import { theme, run, focused, panes, spaces, agents, terminals, notify, home, layout, closeOverlay, props, window } from "herdr";
 import { fetchAgentContext, readRuleContent } from "./collector.js";
 
 const MOD = "enhanced-agent-context";
@@ -31,6 +31,18 @@ function getPanelWidth() {
       if (typeof panel?.size?.px === "number") return panel.size.px;
     }
   } catch {}
+  return null;
+}
+
+/** Whether the panel shows this mod; null when the layout has no block for it. */
+function shownInLayout(node, shown = true) {
+  if (!node) return null;
+  if (node.hidden) shown = false;
+  if (node.content?.mod === MOD) return shown;
+  for (const child of node.children ?? []) {
+    const found = shownInLayout(child, shown && (!node.active || node.active === child.id));
+    if (found !== null) return found;
+  }
   return null;
 }
 
@@ -72,6 +84,7 @@ export default class EnhancedAgentContext extends View {
 
     // Fast dirty-check every 500ms: immediately switches context when user switches tabs/panes or resizes panel
     cx.timer.every(500, (timerCx) => {
+      if (!this.isOnScreen()) return;
       const { cwd, effectiveAgent } = this.resolveActiveContext();
       const nextKey = `${cwd}::${effectiveAgent}::${this.scopeMode}`;
       const w = getPanelWidth();
@@ -88,10 +101,15 @@ export default class EnhancedAgentContext extends View {
 
     // Background revalidation every 10s
     cx.timer.every(10000, (timerCx) => {
-      this.refresh(timerCx, false);
+      if (this.isOnScreen()) this.refresh(timerCx, false);
     });
 
     this.refresh(cx, true);
+  }
+
+  isOnScreen() {
+    if (window()?.visible === false) return false;
+    return Boolean(this.overlayId) || shownInLayout(layout()) !== false;
   }
 
   resolveActiveContext() {

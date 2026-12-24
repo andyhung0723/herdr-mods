@@ -196,6 +196,36 @@ def collect_skills(home: Path, cwd: Path, target_agent: str = "all") -> List[Dic
     return skills
 
 
+REDACTED = "•••"
+SECRET_NAME = re.compile(r"token|secret|passw|api[-_]?key|access[-_]?key|auth|credential|bearer", re.I)
+NAMED_VALUE = re.compile(r"^([^=:\s]+)([=:]\s*).+$", re.S)
+URL_LOGIN = re.compile(r"(?<=://)[^/@\s]+@")
+URL_QUERY = re.compile(r"\?\S*")
+OPAQUE_VALUE = re.compile(r"(?<![\w-])(?=[\w+=-]*\d)(?=[\w+=-]*[A-Za-z])[\w+=-]{24,}")
+
+
+def redact(arg: str, previous: str = "") -> str:
+    """Hide what looks like a credential, so the panel can be shown or captured safely."""
+    if previous.startswith("-") and "=" not in previous and SECRET_NAME.search(previous):
+        return REDACTED
+    if "://" in arg:
+        arg = URL_QUERY.sub(f"?{REDACTED}", URL_LOGIN.sub(f"{REDACTED}@", arg))
+    else:
+        named = NAMED_VALUE.match(arg)
+        if named and SECRET_NAME.search(named.group(1)):
+            return f"{named.group(1)}{named.group(2)}{REDACTED}"
+    return OPAQUE_VALUE.sub(REDACTED, arg)
+
+
+def redact_command(connector: Dict[str, Any]) -> Dict[str, Any]:
+    args = [str(a) for a in connector["args"]]
+    return {
+        **connector,
+        "command": redact(str(connector["command"])),
+        "args": [redact(arg, previous) for previous, arg in zip(["", *args], args)],
+    }
+
+
 def collect_connectors(home: Path, cwd: Path, target_agent: str = "all") -> List[Dict[str, Any]]:
     connectors: List[Dict[str, Any]] = []
     seen = set()
@@ -309,7 +339,7 @@ def collect_connectors(home: Path, cwd: Path, target_agent: str = "all") -> List
                 except Exception:
                     pass
 
-    return connectors
+    return [redact_command(c) for c in connectors]
 
 
 def collect_plugins(home: Path, target_agent: str = "all") -> List[Dict[str, Any]]:
@@ -347,33 +377,26 @@ def collect_plugins(home: Path, target_agent: str = "all") -> List[Dict[str, Any
     return plugins
 
 
+def run_git(cwd: Path, *args: str) -> str:
+    # Looking at a folder must not run the program its .git/config names as fsmonitor
+    proc = subprocess.run(
+        ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", str(cwd), *args],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=5,
+    )
+    return proc.stdout
+
+
 def collect_git_info(cwd: Path) -> Dict[str, Any]:
     info = {"isRepo": False, "branch": "", "remote": "", "dirtyCount": 0}
     try:
-        proc = subprocess.run(
-            ["git", "-C", str(cwd), "rev-parse", "--is-inside-work-tree"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if proc.returncode == 0 and "true" in proc.stdout:
-            info["isRepo"] = True
-            b_proc = subprocess.run(
-                ["git", "-C", str(cwd), "branch", "--show-current"],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            info["branch"] = b_proc.stdout.strip() or "HEAD"
-            s_proc = subprocess.run(
-                ["git", "-C", str(cwd), "status", "--porcelain"],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            dirty_lines = [l for l in s_proc.stdout.splitlines() if l.strip()]
-            info["dirtyCount"] = len(dirty_lines)
-    except Exception:
+        info["isRepo"] = run_git(cwd, "rev-parse", "--is-inside-work-tree").strip() == "true"
+        if info["isRepo"]:
+            info["branch"] = run_git(cwd, "branch", "--show-current").strip() or "HEAD"
+            info["dirtyCount"] = sum(1 for line in run_git(cwd, "status", "--porcelain").splitlines() if line.strip())
+    except (OSError, subprocess.SubprocessError):
         pass
     return info
 
