@@ -14,6 +14,7 @@ import {
   notify,
   shared,
   setShared,
+  window,
 } from "herdr";
 import {
   PROVIDERS,
@@ -162,6 +163,7 @@ export default class AgentSessions extends View {
     this._seq = 0;
     if (typeof cx?.timer?.every === "function") {
       cx.timer.every(REFRESH_INTERVAL_MS, () => {
+        if (window()?.visible === false) return;
         this.loadSessions(this._initCx, { force: true, silent: true });
       });
     }
@@ -314,7 +316,7 @@ export default class AgentSessions extends View {
       displayTitle,
     });
     if (!result.ok && typeof notify === "function") {
-      notify(`無法 Resume：${result.error || "未知錯誤"}`, { tone: "error" });
+      notify({ title: "無法 Resume", body: result.error || "未知錯誤", level: "error" });
     }
   }
 
@@ -325,7 +327,7 @@ export default class AgentSessions extends View {
     if (typeof cx?.write_to_clipboard === "function") {
       cx.write_to_clipboard(cmd);
       if (typeof notify === "function") {
-        notify(`已複製：${cmd}`);
+        notify({ title: "已複製 Resume 指令", body: cmd, level: "success" });
       }
     }
     this.notifyView(cx);

@@ -52,6 +52,7 @@ function findById(node, id) {
 
 async function loadModWithMocks(overrides = {}) {
   const runCalls = [];
+  const toasts = [];
   const fileStore = new Map(Object.entries(overrides.files ?? {}));
   const sharedStore = new Map(Object.entries(overrides.shared ?? {}));
   const sessionsResponse = overrides.sessionsResponse ?? {
@@ -106,7 +107,7 @@ async function loadModWithMocks(overrides = {}) {
   }, { context });
 
   const herdrMod = new vm.SyntheticModule(
-    ["appHome", "exec", "run", "readTextFile", "writeTextFile", "spaces", "panes", "terminals", "focused", "theme", "layout", "home", "notify", "shared", "setShared"],
+    ["appHome", "exec", "run", "readTextFile", "writeTextFile", "spaces", "panes", "terminals", "focused", "theme", "layout", "home", "notify", "shared", "setShared", "window"],
     function () {
       this.setExport("appHome", () => "/mock/herdr");
       this.setExport("exec", async (_cmd, args) => {
@@ -135,7 +136,8 @@ async function loadModWithMocks(overrides = {}) {
         children: [{ id: "sidebar", size: { px: overrides.sidebarPx ?? 276 } }],
       });
       this.setExport("home", () => "/Users/dev");
-      this.setExport("notify", () => {});
+      this.setExport("window", () => overrides.windowState ?? null);
+      this.setExport("notify", (n) => { toasts.push(n); });
       this.setExport("shared", (k) => sharedStore.get(k));
       this.setExport("setShared", (k, v) => sharedStore.set(k, v));
     },
@@ -174,6 +176,7 @@ async function loadModWithMocks(overrides = {}) {
     collector: collectorMod.namespace,
     main: mainMod.namespace,
     runCalls,
+    toasts,
     sharedStore,
     fileStore,
   };
@@ -518,4 +521,46 @@ test("install.py injects and removes sessions block cleanly in dry-run and real 
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("copy and failed resume show a toast Herdr can display", async () => {
+  const session = { id: "c-1", provider: "claude", title: "T", cwd: "/work/repo", branch: "main", updatedMs: Date.now() };
+  const { main, toasts } = await loadModWithMocks({
+    sessionsResponse: { cwd: "/work/repo", scope: "folder", provider: "all", sessions: [session] },
+  });
+  const view = new main.default();
+  const cx = { notify() {}, write_to_clipboard() {} };
+  view.init({}, cx);
+
+  view.handleCopyCommand(session, cx);
+  view.handleResume({ ...session, id: "" });
+
+  assert.equal(toasts[0].body, "claude --resume c-1");
+  assert.equal(toasts[1].level, "error");
+  assert.ok(toasts.every((n) => typeof n.title === "string" && n.title));
+});
+
+test("sessions are not rescanned while the window is hidden", async () => {
+  let scans = 0;
+  const windowState = { visible: false };
+  const { main } = await loadModWithMocks({
+    windowState,
+    onExec: async () => {
+      scans++;
+      return { code: 0, stdout: JSON.stringify({ sessions: [] }), stderr: "" };
+    },
+  });
+  let tick;
+  const cx = { notify() {}, timer: { every: (_ms, fn) => (tick = fn) } };
+  new main.default().init({}, cx);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(scans, 1);
+
+  tick(cx);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(scans, 1);
+  windowState.visible = true;
+  tick(cx);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(scans, 2);
 });
