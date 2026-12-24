@@ -20,24 +20,28 @@ def write_private_cache(payload: dict) -> None:
     os.replace(tmp_path, CACHE_PATH)
 
 
-def get_keychain_token(config_dir: str) -> str | None:
+def keychain_services(config_dir: str) -> list[str]:
     suffix = hashlib.sha256(config_dir.encode("utf-8")).hexdigest()[:8]
-    services = [f"Claude Code-credentials-{suffix}", "Claude Code-credentials"]
-    for service in services:
-        try:
-            res = subprocess.run(
-                ["security", "find-generic-password", "-s", service, "-w"],
-                capture_output=True,
-                text=True,
-                timeout=2,
-            )
-            if res.returncode == 0 and res.stdout.strip():
-                creds = json.loads(res.stdout.strip())
-                token = (creds.get("claudeAiOauth") or {}).get("accessToken")
-                if token:
-                    return token
-        except Exception:
-            pass
+    services = [f"Claude Code-credentials-{suffix}"]
+    # Only the default folder logs in under the plain name. Trying it for any other
+    # folder would return the default account's token.
+    if config_dir == os.path.expanduser("~/.claude"):
+        services.append("Claude Code-credentials")
+    return services
+
+
+def read_keychain(service: str) -> str | None:
+    try:
+        res = subprocess.run(
+            ["security", "find-generic-password", "-s", service, "-w"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            return (json.loads(res.stdout.strip()).get("claudeAiOauth") or {}).get("accessToken")
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
     return None
 
 
@@ -60,101 +64,102 @@ def fetch_live_usage(token: str) -> dict | None:
     return None
 
 
-def load_best_local_profile() -> tuple[str | None, dict | None, int]:
+def fetch_live_usage_of(config_dir: str) -> dict | None:
+    # An account can have two logins stored, one of them expired
+    for service in keychain_services(config_dir):
+        token = read_keychain(service)
+        live = fetch_live_usage(token) if token else None
+        if isinstance(live, dict) and ("five_hour" in live or "seven_day" in live):
+            return live
+    return None
+
+
+def load_local_profiles() -> list[dict]:
+    """One entry per config folder, the most recently used account first."""
     home = os.path.expanduser("~")
     candidates = [
         (f"{home}/.claude-work", f"{home}/.claude-work/.claude.json"),
         (f"{home}/.claude", f"{home}/.claude.json"),
         (f"{home}/.claude", f"{home}/.claude/.claude.json"),
     ]
-    best_dir = None
-    best_data = None
-    best_fetched_at = -1
+    profiles: dict[str, dict] = {}
 
-    for cfg_dir, path in candidates:
-        if not os.path.exists(path):
-            continue
+    for config_dir, path in candidates:
         try:
             with open(path, "r", encoding="utf-8") as f:
                 parsed = json.load(f)
-            cu = parsed.get("cachedUsageUtilization") or {}
-            fetched_at = cu.get("fetchedAtMs") or 0
-            if cu.get("utilization") or parsed.get("oauthAccount"):
-                if best_data is None or fetched_at > best_fetched_at:
-                    best_dir = cfg_dir
-                    best_data = parsed
-                    best_fetched_at = fetched_at
-        except Exception:
-            pass
+        except (OSError, ValueError):
+            continue
+        cached = parsed.get("cachedUsageUtilization") or {}
+        account = parsed.get("oauthAccount") or {}
+        if not cached.get("utilization") and not account:
+            continue
+        profile = {
+            "configDir": config_dir,
+            "oauthAccount": account,
+            "utilization": cached.get("utilization"),
+            "fetchedAtMs": cached.get("fetchedAtMs") or 0,
+        }
+        known = profiles.get(config_dir)
+        if known is None or profile["fetchedAtMs"] > known["fetchedAtMs"]:
+            profile["oauthAccount"] = account or (known or {}).get("oauthAccount") or {}
+            profiles[config_dir] = profile
 
-    return best_dir, best_data, best_fetched_at
+    return sorted(profiles.values(), key=lambda p: p["fetchedAtMs"], reverse=True)
+
+
+def read_recent_cache(profile: dict, now_ms: int) -> dict | None:
+    """The cached usage, if it is fresh and belongs to this profile's account."""
+    try:
+        with open(CACHE_PATH, "r", encoding="utf-8") as f:
+            cached = json.load(f)
+    except (OSError, ValueError):
+        return None
+    cached_at = cached.get("fetchedAtMs") or 0
+    if (
+        cached.get("configDir") == profile["configDir"]
+        and cached.get("utilization")
+        and now_ms - cached_at < CACHE_TTL_SEC * 1000
+        and cached_at >= profile["fetchedAtMs"]
+    ):
+        return cached
+    return None
+
+
+def usage_of(profile: dict, utilization: dict, fetched_at_ms: int | None, source: str) -> dict:
+    return {
+        "oauthAccount": profile["oauthAccount"],
+        "utilization": utilization,
+        "fetchedAtMs": fetched_at_ms,
+        "source": source,
+    }
+
+
+def fetch_profile_usage(profile: dict, now_ms: int) -> dict | None:
+    # The cache keeps the panel's 20 s refresh from spamming the OAuth endpoint
+    cached = read_recent_cache(profile, now_ms)
+    if cached:
+        return usage_of(profile, cached["utilization"], cached["fetchedAtMs"], "cache")
+
+    live = fetch_live_usage_of(profile["configDir"])
+    if live is None:
+        return None
+    try:
+        write_private_cache({"configDir": profile["configDir"], "utilization": live, "fetchedAtMs": now_ms})
+    except OSError:
+        pass
+    return usage_of(profile, live, now_ms, "live")
 
 
 def get_claude_limits() -> dict | None:
-    best_dir, best_data, best_fetched_at = load_best_local_profile()
-    oauth_account = (best_data or {}).get("oauthAccount") or {}
-    local_utilization = ((best_data or {}).get("cachedUsageUtilization") or {}).get(
-        "utilization"
-    )
-
+    """Usage of the most recently used account; another account only if that one has none."""
     now_ms = int(time.time() * 1000)
-
-    # 1. Check recent cache to avoid spamming Anthropic OAuth endpoint every 20s
-    try:
-        if os.path.exists(CACHE_PATH):
-            with open(CACHE_PATH, "r", encoding="utf-8") as f:
-                cached = json.load(f)
-            cached_at = cached.get("fetchedAtMs") or 0
-            if (
-                cached.get("utilization")
-                and (now_ms - cached_at) < CACHE_TTL_SEC * 1000
-                and cached_at >= best_fetched_at
-            ):
-                return {
-                    "oauthAccount": oauth_account or {},
-                    "utilization": cached["utilization"],
-                    "fetchedAtMs": cached_at,
-                    "source": "cache",
-                }
-    except Exception:
-        pass
-
-    # 2. Fetch live usage from Anthropic OAuth Usage API using Keychain credentials
-    home = os.path.expanduser("~")
-    search_dirs = []
-    if best_dir:
-        search_dirs.append(best_dir)
-    for d in [f"{home}/.claude-work", f"{home}/.claude"]:
-        if d not in search_dirs and os.path.exists(d):
-            search_dirs.append(d)
-
-    for cfg_dir in search_dirs:
-        token = get_keychain_token(cfg_dir)
-        if not token:
-            continue
-        live_u = fetch_live_usage(token)
-        if live_u and isinstance(live_u, dict) and ("five_hour" in live_u or "seven_day" in live_u):
-            result = {
-                "oauthAccount": oauth_account,
-                "utilization": live_u,
-                "fetchedAtMs": now_ms,
-                "source": "live",
-            }
-            try:
-                write_private_cache({"utilization": live_u, "fetchedAtMs": now_ms})
-            except OSError:
-                pass
-            return result
-
-    # 3. Fallback to local .claude.json cachedUsageUtilization
-    if local_utilization:
-        return {
-            "oauthAccount": oauth_account,
-            "utilization": local_utilization,
-            "fetchedAtMs": best_fetched_at if best_fetched_at > 0 else None,
-            "source": "local",
-        }
-
+    for profile in load_local_profiles():
+        usage = fetch_profile_usage(profile, now_ms)
+        if usage:
+            return usage
+        if profile["utilization"]:
+            return usage_of(profile, profile["utilization"], profile["fetchedAtMs"] or None, "local")
     return None
 
 

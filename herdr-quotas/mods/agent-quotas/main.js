@@ -4,7 +4,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import {
   theme, props, closeOverlay, openOverlay,
-  setShared, shared
+  setShared, shared, window
 } from "herdr";
 import { collectAllQuotas } from "./collector.js";
 
@@ -34,7 +34,7 @@ export default class AgentQuotas extends View {
 
     // Auto refresh every 20 seconds
     cx.timer.every(20000, (cx) => {
-      this.refresh(cx);
+      if (window()?.visible !== false) this.refresh(cx);
     });
   }
 
@@ -724,7 +724,7 @@ export default class AgentQuotas extends View {
                     div()
                       .text_size(11)
                       .text_color(t.dim)
-                      .child(antigravity?.email ? `${antigravity.email} • ${antigravity.model || "Gemini"}` : `Model: ${antigravity?.model || "Gemini"}`)
+                      .child(`Model: ${antigravity?.model || "Gemini"}`)
                   )
               )
               // All Model Quota Groups (if available from CLI)

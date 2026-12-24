@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
@@ -57,7 +58,6 @@ async function harness() {
           return {
             code: 0,
             stdout: JSON.stringify({
-              email: "test@example.com",
               tier: "Antigravity",
               model: "Gemini 3.8 Flash (Medium)",
               fiveHour: {
@@ -119,6 +119,7 @@ async function harness() {
     setShared: (k, v) => events.push(["setShared", k, v]),
     shared: () => null,
     run: (name, args) => events.push(["run", name, args]),
+    window: () => api.windowState ?? null,
     notify: () => {},
   };
 
@@ -179,7 +180,7 @@ async function harness() {
       await fn(cx);
     },
     timer: {
-      every: (ms) => events.push(["timer.every", ms]),
+      every: (ms, fn) => events.push(["timer.every", ms, fn]),
     },
     notify: () => events.push(["notify"]),
   };
@@ -227,7 +228,6 @@ test("collector parses Claude Code, Codex, and Antigravity metrics with 5hr, wee
   assert.equal(res.antigravity.available, true);
   assert.equal(res.antigravity.name, "Antigravity");
   assert.equal(res.antigravity.tier, "Antigravity");
-  assert.equal(res.antigravity.email, "test@example.com");
   assert.equal(res.antigravity.model, "Gemini 3.8 Flash (Medium)");
   assert.equal(res.antigravity.hasFiveHour, true);
   assert.equal(res.antigravity.fiveHour.percent, 25);
@@ -425,4 +425,61 @@ test("collector prioritizes live claude_limits.py OAuth API data over stale .cla
   assert.equal(claude.week.percent, 34);
   assert.equal(claude.primaryLabel, "5h");
   assert.equal(claude.primaryPercent, 33);
+});
+
+function countWithRealSqlite(sql, schema) {
+  const args = [":memory:", schema, sql];
+  const res = spawnSync("sqlite3", args, { env: { ...process.env, TZ: "Asia/Taipei" }, encoding: "utf8" });
+  assert.equal(res.status, 0, res.stderr);
+  return Number(res.stdout.trim().split(/[|,]/)[0]);
+}
+
+const LOCAL_MIDNIGHT = "unixepoch('now', 'localtime', 'start of day', 'utc')";
+const THREADS = `CREATE TABLE threads(id, tokens_used, updated_at);
+  INSERT INTO threads VALUES ('today', 10, ${LOCAL_MIDNIGHT} + 1), ('yesterday', 100, ${LOCAL_MIDNIGHT} - 1);`;
+const CONVERSATIONS = `CREATE TABLE conversation_summaries(conversation_id, step_count, last_modified_time);
+  INSERT INTO conversation_summaries VALUES
+    ('today', 10, datetime(${LOCAL_MIDNIGHT} + 1, 'unixepoch') || '.824095+00:00'),
+    ('yesterday', 100, datetime(${LOCAL_MIDNIGHT} - 1, 'unixepoch') || '.824095+00:00');`;
+
+test("today's usage starts at local midnight, not UTC midnight", async () => {
+  const { collector, events } = await harness();
+  await collector.collectCodexData();
+  await collector.collectAntigravityData();
+
+  const queries = events.filter((e) => e[0] === "exec" && e[1] === "sqlite3").map((e) => e[2].at(-1));
+  const threads = queries.find((sql) => sql.includes("FROM threads"));
+  const conversations = queries.find((sql) => sql.includes("FROM conversation_summaries"));
+
+  assert.equal(countWithRealSqlite(threads, THREADS), 10);
+  assert.equal(countWithRealSqlite(conversations, CONVERSATIONS), 10);
+});
+
+test("an account name is never borrowed from another profile", async () => {
+  const { api, collector } = await harness();
+  api.onExec = (cmd, args) =>
+    args?.[0]?.includes("claude_limits.py")
+      ? { code: 0, stdout: JSON.stringify({ oauthAccount: {}, utilization: { five_hour: { utilization: 5 } }, fetchedAtMs: Date.now() }) }
+      : undefined;
+
+  const claude = await collector.collectClaudeData();
+
+  assert.equal(claude.fiveHour.percent, 5);
+  assert.equal(claude.email, "");
+});
+
+test("quotas are not fetched while the window is hidden", async () => {
+  const { api, View, cx, events } = await harness();
+  const view = new View();
+  view.init({}, cx);
+  const [, , tick] = events.find((e) => e[0] === "timer.every");
+  let refreshes = 0;
+  view.refresh = () => refreshes++;
+
+  api.windowState = { visible: false };
+  tick(cx);
+  assert.equal(refreshes, 0);
+  api.windowState = { visible: true };
+  tick(cx);
+  assert.equal(refreshes, 1);
 });

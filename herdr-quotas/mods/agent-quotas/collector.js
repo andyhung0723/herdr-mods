@@ -94,7 +94,7 @@ export async function collectClaudeData() {
     } catch {}
   }
 
-  // 2. Read local .claude.json candidates (fallback or to enrich oauthAccount metadata)
+  // 2. Read local .claude.json candidates (fallback, or newer than the live result)
   for (const path of candidates) {
     try {
       let raw = await readTextFile(path).catch(() => null);
@@ -107,17 +107,9 @@ export async function collectClaudeData() {
       if (!raw) continue;
       const parsed = JSON.parse(raw);
       const fetchedAt = parsed.cachedUsageUtilization?.fetchedAtMs ?? 0;
-      if (parsed.cachedUsageUtilization?.utilization) {
-        if (!bestData || fetchedAt > bestFetchedAt) {
-          bestData = parsed;
-          bestFetchedAt = fetchedAt;
-        } else if (
-          bestData &&
-          !bestData.oauthAccount?.emailAddress &&
-          parsed.oauthAccount?.emailAddress
-        ) {
-          bestData.oauthAccount = parsed.oauthAccount;
-        }
+      if (parsed.cachedUsageUtilization?.utilization && (!bestData || fetchedAt > bestFetchedAt)) {
+        bestData = parsed;
+        bestFetchedAt = fetchedAt;
       }
     } catch {}
   }
@@ -241,7 +233,7 @@ export async function collectCodexData() {
       "-csv",
       "-noheader",
       dbPath,
-      "SELECT COALESCE(SUM(tokens_used), 0), COUNT(id) FROM threads WHERE updated_at >= unixepoch('now', 'start of day');",
+      "SELECT COALESCE(SUM(tokens_used), 0), COUNT(id) FROM threads WHERE updated_at >= unixepoch('now', 'localtime', 'start of day', 'utc');",
     ]);
     if (res.code === 0 && res.stdout) {
       const parts = res.stdout.trim().split(",");
@@ -313,7 +305,7 @@ export async function collectAntigravityData() {
       "-csv",
       "-noheader",
       dbPath,
-      "SELECT COALESCE(SUM(step_count), 0), COUNT(conversation_id) FROM conversation_summaries WHERE date(last_modified_time) = date('now');",
+      "SELECT COALESCE(SUM(step_count), 0), COUNT(conversation_id) FROM conversation_summaries WHERE date(last_modified_time, 'localtime') = date('now', 'localtime');",
     ]);
     if (res.code === 0 && res.stdout) {
       const parts = res.stdout.trim().split(",");
@@ -324,7 +316,6 @@ export async function collectAntigravityData() {
     }
   } catch {}
 
-  let email = "";
   let tier = "Antigravity";
   let groupName = "";
   let shortLabel = "";
@@ -341,7 +332,6 @@ export async function collectAntigravityData() {
     if (res.code === 0 && res.stdout) {
       const parsed = JSON.parse(res.stdout.trim());
       if (parsed && !parsed.error) {
-        if (parsed.email) email = parsed.email;
         if (parsed.tier) tier = parsed.tier;
         if (parsed.model) model = parsed.model;
         if (parsed.groupName) groupName = parsed.groupName;
@@ -430,7 +420,6 @@ export async function collectAntigravityData() {
     name: "Antigravity",
     available: true,
     tier: tier,
-    email: email,
     model: model,
     groupName: groupName,
     shortLabel: shortLabel,

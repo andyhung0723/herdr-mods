@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
@@ -49,6 +50,7 @@ async function harness({
   terminals = [],
   files = {},
   claudeSubagents = null,
+  windowState = { platform: "macos", visible: true },
 } = {}) {
   const events = [];
   const renderedElements = [];
@@ -83,7 +85,7 @@ async function harness({
       surface: "#1e1e2e",
     }),
     run: (act, args) => events.push(["run", act, args]),
-    window: () => ({ platform: "macos" }),
+    window: () => windowState,
     keys: () => [{ section: "global", action: "app.palette", keys: "cmd-shift-p" }],
     readTextFile: async (path) => {
       if (path in defaultFiles) {
@@ -228,7 +230,7 @@ async function harness({
   await main.evaluate();
 
   const cx = {
-    timer: { every: () => {} },
+    timer: { every: (ms, fn) => events.push(["timer.every", ms, fn]) },
     notify: () => events.push(["notify"]),
   };
 
@@ -998,4 +1000,49 @@ test("cached Claude quota comes from the account's most recently fetched config"
   setFile("/Users/dev/.claude/.claude.json", cached(2000, 6));
   setFile("/Users/dev/.claude-work/.claude.json", cached(3000, 50));
   assert.equal((await look("t2")).fiveHourPercent, 6);
+});
+
+function countWithRealSqlite(sql, schema) {
+  const args = [":memory:", schema, sql];
+  const res = spawnSync("sqlite3", args, { env: { ...process.env, TZ: "Asia/Taipei" }, encoding: "utf8" });
+  assert.equal(res.status, 0, res.stderr);
+  return Number(res.stdout.trim().split(/[|,]/)[0]);
+}
+
+const LOCAL_MIDNIGHT = "unixepoch('now', 'localtime', 'start of day', 'utc')";
+const THREADS = `CREATE TABLE threads(id, tokens_used, updated_at);
+  INSERT INTO threads VALUES ('today', 10, ${LOCAL_MIDNIGHT} + 1), ('yesterday', 100, ${LOCAL_MIDNIGHT} - 1);`;
+const CONVERSATIONS = `CREATE TABLE conversation_summaries(conversation_id, step_count, last_modified_time);
+  INSERT INTO conversation_summaries VALUES
+    ('today', 10, datetime(${LOCAL_MIDNIGHT} + 1, 'unixepoch') || '.824095+00:00'),
+    ('yesterday', 100, datetime(${LOCAL_MIDNIGHT} - 1, 'unixepoch') || '.824095+00:00');`;
+
+test("today's usage starts at local midnight, not UTC midnight", async () => {
+  const { collector, events } = await harness();
+  await collector.getLiveCodexStatus();
+  await collector.getLiveAntigravityStatus();
+
+  const queries = events.filter((e) => e[0] === "exec" && e[1] === "sqlite3").map((e) => e[2].at(-1));
+  const threads = queries.find((sql) => sql.includes("FROM threads"));
+  const conversations = queries.find((sql) => sql.includes("FROM conversation_summaries"));
+
+  assert.equal(countWithRealSqlite(threads, THREADS), 10);
+  assert.equal(countWithRealSqlite(conversations, CONVERSATIONS), 10);
+});
+
+test("status bar timers do nothing while the window is hidden", async () => {
+  const windowState = { platform: "macos", visible: true };
+  const { View, cx, events } = await harness({ windowState });
+  const view = new View();
+  view.init({}, cx);
+  await view._agentPollPromise;
+  const timers = events.filter((e) => e[0] === "timer.every");
+  const called = [];
+  for (const name of ["pollAgentStatus", "followFocus", "pollIme", "tickMarquee"]) view[name] = () => called.push(name);
+
+  timers.forEach(([, , fn]) => fn(cx));
+  assert.equal(called.length, 4);
+  windowState.visible = false;
+  timers.forEach(([, , fn]) => fn(cx));
+  assert.equal(called.length, 4);
 });

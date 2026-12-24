@@ -1,6 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { spaces, agents, terminals, theme, run, exec, focused, panes, home, readTextFile } from "herdr";
+import { spaces, agents, terminals, theme, run, exec, focused, panes, home, readTextFile, window } from "herdr";
 import {
   collectAllAgentsStatus,
   detectActiveAgent,
@@ -30,14 +30,19 @@ export default class WorkspaceStatus extends View {
     };
     this.agentPolling = false;
 
+    const everyWhileVisible = (ms, fn) =>
+      cx.timer.every(ms, (tcx) => {
+        if (window()?.visible !== false) fn(tcx);
+      });
+
     // Poll AI Agent Status (Claude, Codex, Antigravity) every 3 seconds
-    cx.timer.every(3000, (tcx) => this.pollAgentStatus(tcx));
+    everyWhileVisible(3000, (tcx) => this.pollAgentStatus(tcx));
     this.pollAgentStatus(cx);
-    cx.timer.every(300, (tcx) => this.followFocus(tcx));
+    everyWhileVisible(300, (tcx) => this.followFocus(tcx));
 
     // Poll Input Method (IME) state every 300ms
     this.ime = { badge: "ABC", name: "ABC", isChinese: false };
-    cx.timer.every(300, (tcx) => this.pollIme(tcx));
+    everyWhileVisible(300, (tcx) => this.pollIme(tcx));
     this.pollIme(cx);
 
     // Ping-pong horizontal auto-scroll state when status bar overflows
@@ -48,7 +53,7 @@ export default class WorkspaceStatus extends View {
     this.scrollPausedUntil = 0;
     this.isHoveringBar = false;
     this.lastScrollTickAt = 0;
-    cx.timer.every(MARQUEE_TICK_MS, (tcx) => this.tickMarquee(tcx));
+    everyWhileVisible(MARQUEE_TICK_MS, (tcx) => this.tickMarquee(tcx));
   }
 
   getMaxScrollOffset() {

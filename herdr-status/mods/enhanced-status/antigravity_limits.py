@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-import base64
 import json
 import os
 import shutil
@@ -108,7 +107,6 @@ def get_antigravity_limits():
     except Exception:
         pass
 
-    email = ""
     tier = "Antigravity"
 
     # Try fast CLI method first
@@ -119,25 +117,7 @@ def get_antigravity_limits():
     short_label = cli_data.get("shortLabel") if cli_data else ""
     groups = cli_data.get("groups", []) if cli_data else []
 
-    # Retrieve account info from Keychain
-    try:
-        proc = subprocess.run(
-            ["security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"],
-            capture_output=True,
-            text=True,
-            timeout=3,
-        )
-        if proc.returncode == 0 and proc.stdout.strip():
-            raw = proc.stdout.strip()
-            if raw.startswith("go-keyring-base64:"):
-                raw = raw[len("go-keyring-base64:"):]
-            data = json.loads(base64.b64decode(raw).decode("utf-8"))
-            email = data.get("id_token_email", email)
-    except Exception:
-        pass
-
     return {
-        "email": email,
         "tier": tier,
         "model": model_name,
         "groupName": group_name,

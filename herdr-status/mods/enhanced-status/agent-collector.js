@@ -538,7 +538,7 @@ export async function getLiveCodexStatus() {
         "-csv",
         "-noheader",
         dbPath,
-        "SELECT COALESCE(SUM(tokens_used), 0) FROM threads WHERE updated_at >= unixepoch('now', 'start of day');",
+        "SELECT COALESCE(SUM(tokens_used), 0) FROM threads WHERE updated_at >= unixepoch('now', 'localtime', 'start of day', 'utc');",
       ]).catch(() => null);
       if (res?.code === 0 && res?.stdout) {
         tokensToday = Number(res.stdout.trim()) || 0;
@@ -655,7 +655,7 @@ export async function getLiveAntigravityStatus() {
         "-csv",
         "-noheader",
         dbPath,
-        "SELECT COALESCE(SUM(step_count), 0) FROM conversation_summaries WHERE date(last_modified_time) = date('now');",
+        "SELECT COALESCE(SUM(step_count), 0) FROM conversation_summaries WHERE date(last_modified_time, 'localtime') = date('now', 'localtime');",
       ]).catch(() => null);
       if (res?.code === 0 && res?.stdout) {
         stepsToday = Number(res.stdout.trim()) || 0;
