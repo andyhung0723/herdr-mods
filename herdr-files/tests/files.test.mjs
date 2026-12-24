@@ -1,5 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { chmod, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   cleanRelativePath,
   generateCopyName,
@@ -11,6 +15,7 @@ import {
   movePath,
   revealInPathFinder,
 } from "../mods/enhanced-files/fs-actions.js";
+import { readGitMarks } from "../mods/enhanced-files/git-marks.js";
 
 test("cleanRelativePath - handles normal and edge cases", () => {
   assert.equal(cleanRelativePath("foo/bar.js"), "foo/bar.js");
@@ -120,6 +125,23 @@ test("revealInPathFinder - triggers Path Finder AppleScript", async () => {
   assert.match(calls[0], /tell application "Path Finder"/);
 });
 
+test("revealInPathFinder - a crafted file name reaches AppleScript as data, not as code", async () => {
+  const binDir = await mkdtemp(join(tmpdir(), "reveal-"));
+  await writeFile(join(binDir, "osascript"), '#!/bin/sh\nfor a in "$@"; do printf "%s\\0" "$a"; done > "$CAPTURE"\n', { mode: 0o755 });
+  const capture = join(binDir, "argv");
+  const realExec = (cmd, args) =>
+    new Promise((resolve) =>
+      execFile(cmd, args, { env: { PATH: `${binDir}:/usr/bin:/bin`, CAPTURE: capture } }, (err) => resolve({ code: err ? 1 : 0 }))
+    );
+  const hostile = '/workspace/x" & (do shell script "touch /tmp/pwned") & "y.txt';
+
+  await revealInPathFinder(hostile, realExec);
+
+  const argv = (await readFile(capture, "utf8")).split("\0").filter(Boolean);
+  assert.equal(argv.at(-1), hostile);
+  assert.ok(argv.slice(0, -1).every((arg) => !arg.includes("do shell script")));
+});
+
 test("contextMenu structure - validates items and actions definition", () => {
   const menuConfig = {
     path: "src/app.js",
@@ -148,3 +170,57 @@ test("enhanced-files main.js - verifies fast 400ms CWD dirty check and expanded 
 });
 
 
+
+const gitExec = (cmd, args, { cwd } = {}) =>
+  new Promise((resolve) =>
+    execFile(cmd, args, { cwd, env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: "/dev/null" } }, (err, stdout, stderr) =>
+      resolve({ code: err ? 1 : 0, stdout, stderr })
+    )
+  );
+
+async function repoWithChanges() {
+  const root = await mkdtemp(join(tmpdir(), "files-marks-"));
+  const git = (...args) => gitExec("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: root });
+  await git("init", "-q");
+  await mkdir(join(root, "sub"));
+  for (const name of ["top.txt", "sub/edited.txt", "sub/old.txt"]) await writeFile(join(root, name), `${name}\n`);
+  await git("add", ".");
+  await git("commit", "-qm", "init");
+  await writeFile(join(root, "top.txt"), "changed\n");
+  await writeFile(join(root, "sub/edited.txt"), "changed\n");
+  await writeFile(join(root, "sub/new.txt"), "new\n");
+  await git("mv", "sub/old.txt", "sub/renamed.txt");
+  return { root, git };
+}
+
+test("git marks match the tree both at the repo root and in a subfolder", async () => {
+  const { root } = await repoWithChanges();
+
+  assert.deepEqual(await readGitMarks(root, null, gitExec), {
+    [`${root}/top.txt`]: "M",
+    [`${root}/sub/edited.txt`]: "M",
+    [`${root}/sub/renamed.txt`]: "R",
+    [`${root}/sub/new.txt`]: "A",
+  });
+  assert.deepEqual(await readGitMarks(`${root}/sub`, null, gitExec), {
+    [`${root}/sub/edited.txt`]: "M",
+    [`${root}/sub/renamed.txt`]: "R",
+    [`${root}/sub/new.txt`]: "A",
+  });
+});
+
+test("browsing a folder does not run the fsmonitor program from its git config", async () => {
+  const { root, git } = await repoWithChanges();
+  const ran = join(root, "ran");
+  await writeFile(join(root, "monitor.sh"), `#!/bin/sh\ntouch "${ran}"\n`);
+  await chmod(join(root, "monitor.sh"), 0o755);
+  await git("config", "core.fsmonitor", join(root, "monitor.sh"));
+
+  await readGitMarks(root, null, gitExec);
+
+  await assert.rejects(readFile(ran), { code: "ENOENT" });
+});
+
+test("a folder outside any repository has no marks", async () => {
+  assert.deepEqual(await readGitMarks(await mkdtemp(join(tmpdir(), "no-repo-")), null, gitExec), {});
+});

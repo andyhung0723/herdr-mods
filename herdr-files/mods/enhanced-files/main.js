@@ -13,6 +13,7 @@ import {
   cleanRelativePath, generateCopyName, createFile, createFolder,
   renamePath, deletePath, copyPath, movePath, revealInPathFinder
 } from "./fs-actions.js";
+import { readGitMarks } from "./git-marks.js";
 
 function location() {
   const allSpaces = spaces() || [];
@@ -237,18 +238,7 @@ export default class EnhancedFiles extends View {
         await this.loadFolder("", context);
         for (const folder of [...this.folders]) if (this.current(context)) await this.loadFolder(folder, context);
         if (!this.current(context)) return;
-        const marks = {};
-        try {
-          const r = await exec("git", ["status", "--porcelain", "-uall", "-z"], { cwd, on });
-          if (r.code === 0) {
-            const raw = r.stdout.split("\0");
-            for (const item of raw) {
-              if (item.length < 4) continue;
-              const code = item.slice(0, 2).trim(), p = item.slice(3);
-              marks[`${cwd}/${p}`] = code.includes("U") ? "U" : code.includes("?") ? "A" : code[0] !== " " ? code[0] : code[1];
-            }
-          }
-        } catch {}
+        const marks = await readGitMarks(cwd, on, exec).catch(() => ({}));
         if (!this.current(context)) return;
         this.marks = marks;
         this.error = null;

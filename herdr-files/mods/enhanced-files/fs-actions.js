@@ -163,13 +163,17 @@ export async function movePath(root, srcRelPath, dstRelPath, execFn, options = {
  * Reveals file or directory in Path Finder with fallback to default Finder.
  */
 export async function revealInPathFinder(fullPath, execFn, options = {}) {
+  // The path travels as an argument: a file name spliced into the script would run as AppleScript.
   const script = `
     osascript -e '
-      tell application "Path Finder"
-        reveal (POSIX file "'"$1"'" as alias)
-        activate
-      end tell
-    ' 2>/dev/null || open -R "$1"
+      on run argv
+        set revealTarget to POSIX file (item 1 of argv) as alias
+        tell application "Path Finder"
+          reveal revealTarget
+          activate
+        end tell
+      end run
+    ' "$1" 2>/dev/null || open -R "$1"
   `;
   const res = await execFn("sh", ["-c", script, "sh", fullPath], options).catch(() => null);
   return { ok: res?.code === 0 };
