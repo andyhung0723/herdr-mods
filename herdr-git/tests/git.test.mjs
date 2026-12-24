@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -98,6 +98,7 @@ async function harness(overrides = {}) {
     },
     readTextFile: async () => null,
     appHome: () => "/Users/dev/.config/herdr-app",
+    notify: (n) => events.push(["toast", n]),
     closeOverlay: () => {},
     openOverlay: () => "overlay-1",
     theme: () => ({
@@ -713,4 +714,154 @@ test("checking out a remote branch lands on a local tracking branch, not a detac
   const again = await git.gitCheckoutRemote(clone, null, remote);
   assert.equal(again.code, 0, again.stderr);
   assert.equal(await run(clone, "symbolic-ref", "--short", "HEAD"), "feat");
+});
+
+/** A repository, and an exec whose `trash` only moves things to a folder of this test. */
+async function repoSandbox(committed, { withTrash = true } = {}) {
+  const base = await realpath(await mkdtemp(join(tmpdir(), "enhanced-git-discard-")));
+  const [repo, bin, trash] = ["repo", "bin", "trash"].map((name) => join(base, name));
+  for (const dir of [repo, bin, trash]) await mkdir(dir);
+  const { stdout: gitPath } = await realExec("sh", ["-c", "command -v git"]);
+  await writeFile(join(bin, "git"), `#!/bin/sh\nexec ${gitPath.trim()} "$@"\n`, { mode: 0o755 });
+  await writeFile(join(bin, "rm"), '#!/bin/sh\nexec /bin/rm "$@"\n', { mode: 0o755 });
+  if (withTrash) await writeFile(join(bin, "trash"), `#!/bin/sh\nexec /bin/mv "$1" "${trash}/"\n`, { mode: 0o755 });
+  const exec = (cmd, args, { cwd } = {}) =>
+    new Promise((resolve) =>
+      execFile(cmd === "sh" ? "/bin/sh" : join(bin, cmd), args, { cwd, env: { ...GIT_ENV, PATH: bin } }, (err, stdout, stderr) =>
+        resolve({ code: err ? err.code : 0, stdout, stderr })
+      )
+    );
+  const run = async (...args) => {
+    const res = await exec("git", args, { cwd: repo });
+    assert.equal(res.code, 0, res.stderr);
+    return res.stdout.trim();
+  };
+  await run("init", "-q", "-b", "main");
+  for (const [path, text] of Object.entries(committed)) await writeFile(join(repo, path), text);
+  await run("add", ".");
+  await run("commit", "-qm", "init");
+  const { git } = await harness({ exec });
+  return { repo, trash, run, git, write: (path, text) => writeFile(join(repo, path), text), read: (path) => readFile(join(repo, path), "utf8") };
+}
+
+test("discarding restores the file and leaves the discarded version in the Trash", async () => {
+  const { repo, trash, git, write, read } = await repoSandbox({ "a.txt": "committed" });
+  await write("a.txt", "an hour of work");
+  await write("new.txt", "untracked work");
+
+  assert.equal((await git.gitDiscardFile(repo, null, "a.txt")).code, 0);
+  assert.equal((await git.gitDiscardFile(repo, null, "new.txt", { untracked: true })).code, 0);
+
+  assert.equal(await read("a.txt"), "committed");
+  assert.deepEqual(await readdir(trash), ["a.txt", "new.txt"]);
+  assert.equal(await readFile(join(trash, "a.txt"), "utf8"), "an hour of work");
+});
+
+test("discarding a deletion brings the file back", async () => {
+  const { repo, git, read } = await repoSandbox({ "a.txt": "committed" });
+  await rm(join(repo, "a.txt"));
+  assert.equal((await git.gitDiscardFile(repo, null, "a.txt")).code, 0);
+  assert.equal(await read("a.txt"), "committed");
+});
+
+test("discarding [id].tsx leaves the files its name would match as a pattern alone", async () => {
+  const { repo, git, write, read } = await repoSandbox({ "[id].tsx": "route", "d.tsx": "other" });
+  await write("[id].tsx", "changed");
+  await write("d.tsx", "changed too");
+  assert.equal((await git.gitDiscardFile(repo, null, "[id].tsx")).code, 0);
+  assert.equal(await read("[id].tsx"), "route");
+  assert.equal(await read("d.tsx"), "changed too");
+});
+
+test("without a Trash nothing is discarded until it is asked for as permanent", async () => {
+  const { repo, git, write, read } = await repoSandbox({ "a.txt": "committed" }, { withTrash: false });
+  await write("a.txt", "work");
+  await write("new.txt", "work");
+
+  assert.equal((await git.gitDiscardFile(repo, null, "a.txt")).noTrash, true);
+  assert.equal((await git.gitDiscardFile(repo, null, "new.txt", { untracked: true })).noTrash, true);
+  assert.deepEqual([await read("a.txt"), await read("new.txt")], ["work", "work"]);
+
+  await git.gitDiscardFile(repo, null, "a.txt", { permanent: true });
+  await git.gitDiscardFile(repo, null, "new.txt", { untracked: true, permanent: true });
+  assert.equal(await read("a.txt"), "committed");
+  await assert.rejects(read("new.txt"), { code: "ENOENT" });
+});
+
+test("discarding never moves a whole folder away", async () => {
+  const { repo, trash, git, write, read } = await repoSandbox({ "a.txt": "x" });
+  await mkdir(join(repo, "nested"));
+  await write("nested/work.txt", "work");
+  assert.notEqual((await git.gitDiscardFile(repo, null, "nested/", { untracked: true })).code, 0);
+  assert.equal(await read("nested/work.txt"), "work");
+  assert.deepEqual(await readdir(trash), []);
+});
+
+test("a dropped stash can be brought back with the command that is shown", async () => {
+  const { repo, run, git, write, read } = await repoSandbox({ "a.txt": "committed" });
+  await write("a.txt", "stashed work");
+  await run("stash", "push", "-qm", "wip");
+
+  const res = await git.gitStashDrop(repo, null, "stash@{0}");
+  assert.equal(await run("stash", "list"), "");
+  assert.match(res.undoCommand, /^git stash store [0-9a-f]{40}$/);
+
+  await run(...res.undoCommand.split(" ").slice(1));
+  await run("stash", "pop");
+  assert.equal(await read("a.txt"), "stashed work");
+});
+
+test("Drop runs on the second click of the same row and shows how to undo it", async () => {
+  const hash = "a".repeat(40);
+  const events = [];
+  const { View, cx } = await harness({
+    notify: (n) => events.push(["toast", n]),
+    exec: async (cmd, args) => {
+      events.push(["exec", cmd, args]);
+      return { code: 0, stdout: args.includes("drop") ? `Dropped stash@{1} (${hash})` : "", stderr: "" };
+    },
+  });
+  const view = new View();
+  view.init({}, cx);
+  view.status = { isRepo: true };
+  const drops = () => events.filter((e) => e[0] === "exec" && e[2].includes("drop")).length;
+  const click = async (id) => {
+    view.doStashDrop(id, cx);
+    await new Promise((r) => setTimeout(r, 10));
+    view.status = { isRepo: true };
+  };
+
+  await click("stash@{0}");
+  await click("stash@{1}");
+  assert.equal(drops(), 0);
+  await click("stash@{1}");
+  assert.equal(drops(), 1);
+  assert.match(events.find((e) => e[0] === "toast")[1].body, new RegExp(`git stash store ${hash}`));
+  await click("stash@{1}");
+  assert.equal(drops(), 1);
+});
+
+test("on a machine without a Trash, Discard asks again before losing the file", async () => {
+  const discards = [];
+  const { View, cx } = await harness({
+    exec: async (cmd, args) => {
+      if (cmd !== "sh") return { code: 0, stdout: "", stderr: "" };
+      discards.push(args.includes("permanent"));
+      return { code: args.includes("permanent") ? 0 : 18, stdout: "", stderr: "" };
+    },
+  });
+  const view = new View();
+  view.init({}, cx);
+  const click = async (path) => {
+    view.status = { isRepo: true };
+    view.doDiscard(path, false, cx);
+    await new Promise((r) => setTimeout(r, 10));
+  };
+
+  await click("a.txt");
+  assert.match(view.note, /No Trash/);
+  await click("b.txt");
+  assert.deepEqual(discards, [false, false]);
+  await click("b.txt");
+  assert.deepEqual(discards, [false, false, true]);
 });

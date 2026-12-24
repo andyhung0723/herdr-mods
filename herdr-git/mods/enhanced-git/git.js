@@ -478,12 +478,30 @@ export async function gitUnstageFile(cwd, on, path) {
   return exec("git", ["reset", "HEAD", "--", path], { cwd: repoCwd, on });
 }
 
-export async function gitDiscardFile(cwd, on, path, isUntracked = false) {
+const NO_TRASH = 18;
+
+// --literal-pathspecs: a file named [id].tsx must not also match d.tsx
+const DISCARD_SCRIPT = `
+  file="$PWD/$1"
+  if [ -d "$file" ] && [ ! -L "$file" ]; then
+    if [ "$2" = untracked ]; then echo "$1 is a folder; delete it in Files instead" >&2; exit 1; fi
+  elif [ -e "$file" ] || [ -L "$file" ]; then
+    if command -v trash >/dev/null 2>&1; then trash "$file" || exit 1
+    elif [ "$3" = permanent ]; then rm -f "$file" || exit 1
+    else exit ${NO_TRASH}; fi
+  fi
+  [ "$2" = untracked ] || git --literal-pathspecs checkout -- "$1"
+`;
+
+/**
+ * Drops a file's unstaged changes, leaving the discarded version in the Trash. On a machine
+ * without one, nothing changes and `noTrash` is set, unless `permanent` is given.
+ */
+export async function gitDiscardFile(cwd, on, path, { untracked = false, permanent = false } = {}) {
   const repoCwd = (await resolveRepoRoot(cwd, on)) || cwd;
-  if (isUntracked) {
-    return exec("rm", ["-f", path], { cwd: repoCwd, on });
-  }
-  return exec("git", ["checkout", "--", path], { cwd: repoCwd, on });
+  const flags = [untracked ? "untracked" : "tracked", permanent ? "permanent" : ""];
+  const res = await exec("sh", ["-c", DISCARD_SCRIPT, "sh", path, ...flags], { cwd: repoCwd, on });
+  return { ...res, noTrash: res.code === NO_TRASH };
 }
 
 export async function gitStageAll(cwd, on) {
@@ -532,10 +550,13 @@ export async function gitStashApply(cwd, on, stashId) {
   return exec("git", args, { cwd: repoCwd, on });
 }
 
+/** Drops a stash; `undoCommand` brings it back until git cleans up unreachable commits. */
 export async function gitStashDrop(cwd, on, stashId) {
   const repoCwd = (await resolveRepoRoot(cwd, on)) || cwd;
   const args = stashId ? ["stash", "drop", stashId] : ["stash", "drop"];
-  return exec("git", args, { cwd: repoCwd, on });
+  const res = await exec("git", args, { cwd: repoCwd, on });
+  const [, hash] = /\(([0-9a-f]{40,64})\)/.exec(res.stdout ?? "") ?? [];
+  return { ...res, undoCommand: hash ? `git stash store ${hash}` : null };
 }
 
 export async function gitCheckout(cwd, on, branch) {

@@ -3,7 +3,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, v_virtual_list } from "gpui-base";
 import {
   theme, settings, openOverlay, closeOverlay, watchFolder,
-  setShared, shared, exec, appHome,
+  setShared, shared, exec, appHome, notify,
 } from "herdr";
 import {
   resolveLocation, getGitStatus, getGitGraph, getCommitFiles,
@@ -24,6 +24,7 @@ import {
 } from "./agent_dispatch.js";
 
 const OVERLAY_KEY = "enhanced-git.open-overlay";
+const CONFIRM_MS = 4000;
 const ICON_BASE = "mods/enhanced-git";
 const icon = (name, size = 13) => svg(`${ICON_BASE}/${name}.svg`).size(size).flex_none();
 
@@ -98,6 +99,7 @@ export default class EnhancedGit extends View {
     this.busy = false;
     this.error = null;
     this.note = null;
+    this.armed = null; // the button waiting for its second click
     this.watchedRoot = null;
 
     // Changes tab state
@@ -578,7 +580,8 @@ export default class EnhancedGit extends View {
         if (res.code !== 0) {
           throw new Error((res.stderr || res.stdout || "Action failed").trim());
         }
-        if (successMsg) this.note = successMsg;
+        const note = typeof successMsg === "function" ? successMsg(res) : successMsg;
+        if (note) this.note = note;
       } catch (err) {
         this.note = "Error: " + err.message;
       } finally {
@@ -597,8 +600,44 @@ export default class EnhancedGit extends View {
     this.runAction(() => gitUnstageFile(this.repoRoot(), this.on, path), null, cx);
   }
 
+  arm(key, cx) {
+    this.armed = key;
+    cx?.notify?.();
+    (this.asyncCx ?? cx)?.timer?.after?.(CONFIRM_MS, (tcx) => {
+      if (this.armed !== key) return;
+      this.armed = null;
+      tcx?.notify?.();
+    });
+  }
+
+  /** True on the second click in a row; the first one only asks. */
+  confirmed(key, cx) {
+    if (this.armed !== key) {
+      this.arm(key, cx);
+      return false;
+    }
+    this.armed = null;
+    return true;
+  }
+
   doDiscard(path, fresh, cx) {
-    this.runAction(() => gitDiscardFile(this.repoRoot(), this.on, path, fresh), null, cx);
+    const key = `discard:${path}`;
+    const permanent = this.armed === key;
+    this.armed = null;
+    const root = this.repoRoot();
+    this.runAction(
+      async () => {
+        const res = await gitDiscardFile(root, this.on, path, { untracked: fresh, permanent });
+        if (!res.noTrash) return res;
+        this.arm(key, cx);
+        return { code: 0, noTrash: true };
+      },
+      (res) => {
+        if (res.noTrash) return "No Trash on this machine. Click × again to discard for good.";
+        return permanent ? null : `Discarded ${path.split("/").pop()} (kept in the Trash)`;
+      },
+      cx
+    );
   }
 
   doStageAll(cx) {
@@ -656,7 +695,15 @@ export default class EnhancedGit extends View {
   }
 
   doStashDrop(stashId, cx) {
-    this.runAction(() => gitStashDrop(this.repoRoot(), this.on, stashId), `Dropped ${stashId}`, cx);
+    if (!this.confirmed(`drop:${stashId}`, cx)) return;
+    this.runAction(
+      () => gitStashDrop(this.repoRoot(), this.on, stashId),
+      ({ undoCommand }) => {
+        if (undoCommand) notify({ title: `Dropped ${stashId}`, body: `Undo: ${undoCommand}`, level: "info" });
+        return `Dropped ${stashId}`;
+      },
+      cx
+    );
   }
 
   doCheckout(branch, cx) {
@@ -2269,7 +2316,7 @@ export default class EnhancedGit extends View {
                         .text_size(10.5)
                         .text_color(t.ansi1)
                         .on_click((_e, cx) => this.doStashDrop(s.id, cx))
-                        .child("Drop")
+                        .child(this.armed === `drop:${s.id}` ? "Confirm?" : "Drop")
                     )
                 )
             )
