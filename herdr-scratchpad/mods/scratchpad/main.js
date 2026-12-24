@@ -3,12 +3,14 @@ import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Textarea, TextareaState, InputState, Input } from "gpui-base";
 import {
   theme, settings, props, closeOverlay, openOverlay,
-  nextCommand, shared, setShared
+  nextCommand, shared, setShared, notify
 } from "herdr";
 import { loadStore, saveStore, createDefaultTab, getDefaultStore } from "./storage.js";
 
 const OPEN_OVERLAY = "scratchpad.open-overlay";
 const STORE_KEY = "scratchpad.store";
+const SAVE_DELAY_MS = 200;
+const COPIED_LABEL_MS = 1500;
 
 export default class Scratchpad extends View {
   init(initialProps, cx) {
@@ -44,6 +46,7 @@ export default class Scratchpad extends View {
       this.activeTabId = def.activeTabId;
       this.isCleanDefault = true;
     }
+    const startedEmpty = this.isCleanDefault;
 
     if (this.overlayId) {
       setShared(OPEN_OVERLAY, this.overlayId);
@@ -51,7 +54,10 @@ export default class Scratchpad extends View {
 
     this.loading = false;
     this.copied = false;
-    this.saveTimeout = null;
+    this.pendingSave = 0;
+    this.loadFailed = false;
+    this.saveFailed = false;
+    this.removed = null; // the last closed or cleared note, for undo
     this.renamingTabId = null;
     this.renameInput = null;
 
@@ -61,15 +67,10 @@ export default class Scratchpad extends View {
     // Setup initial editor immediately & request focus directly onto the end of text
     this.setupEditor(this.getActiveTab(), cx);
     this.focusToEnd();
-    if (cx.timer?.after) {
-      cx.timer.after(30, () => this.focusToEnd());
-      cx.timer.after(100, () => this.focusToEnd());
-    } else {
-      setTimeout(() => this.focusToEnd(), 30);
-      setTimeout(() => this.focusToEnd(), 100);
-    }
+    cx.timer.after(30, () => this.focusToEnd());
+    cx.timer.after(100, () => this.focusToEnd());
 
-    this.load(cx);
+    this.load(cx, startedEmpty);
   }
 
   focusToEnd() {
@@ -100,11 +101,20 @@ export default class Scratchpad extends View {
     setShared(OPEN_OVERLAY, id);
   }
 
-  async load(cx) {
+  async load(cx, startedEmpty) {
     cx.spawn(async (cx) => {
       try {
         const store = await loadStore();
         if (store && Array.isArray(store.tabs) && store.tabs.length > 0) {
+          if (startedEmpty && !this.isCleanDefault) {
+            // Typed before the notes arrived: that text becomes a note of its own
+            const typed = { ...this.getActiveTab(), id: `tab-${Date.now().toString(36)}` };
+            this.tabs = [...store.tabs, typed];
+            this.activeTabId = typed.id;
+            cx.notify();
+            return;
+          }
+
           const diskMax = Math.max(...store.tabs.map((t) => t.updatedAt || 0), 0);
           const currentMax = Math.max(...this.tabs.map((t) => t.updatedAt || 0), 0);
 
@@ -120,7 +130,11 @@ export default class Scratchpad extends View {
             cx.notify();
           }
         }
-      } catch {}
+      } catch (err) {
+        console.error("scratchpad load failed:", err);
+        this.loadFailed = true;
+        notify({ title: "讀不到已存的筆記", body: "檔案沒有被改動，這次輸入的內容也不會蓋掉它。", level: "error" });
+      }
     });
   }
 
@@ -144,7 +158,7 @@ export default class Scratchpad extends View {
       this.editor.set_soft_wrap(true);
     } catch {}
 
-    const onUpdate = () => {
+    const onUpdate = (_e, cx) => {
       const activeTab = this.getActiveTab();
       if (activeTab && this.editor) {
         activeTab.content = this.editor.value();
@@ -155,7 +169,7 @@ export default class Scratchpad extends View {
           activeTabId: this.activeTabId,
           tabs: this.tabs,
         });
-        this.scheduleSave();
+        this.scheduleSave(cx);
       }
     };
 
@@ -174,32 +188,35 @@ export default class Scratchpad extends View {
     cx.notify();
   }
 
-  scheduleSave() {
-    if (this.saveTimeout) {
-      clearTimeout(this.saveTimeout);
-    }
-    this.saveTimeout = setTimeout(() => {
-      this.saveNow();
-    }, 200);
+  scheduleSave(cx) {
+    const save = ++this.pendingSave;
+    cx.timer.after(SAVE_DELAY_MS, () => {
+      if (save === this.pendingSave) this.saveNow();
+    });
   }
 
-  saveNow() {
-    if (this.saveTimeout) {
-      clearTimeout(this.saveTimeout);
-      this.saveTimeout = null;
-    }
+  async saveNow() {
+    this.pendingSave++;
+    // Nothing typed yet: the notes on disk may still be loading
+    if (this.isCleanDefault) return true;
     const currentTab = this.getActiveTab();
     if (currentTab && this.editor) {
       currentTab.content = this.editor.value();
       currentTab.updatedAt = Date.now();
-      this.isCleanDefault = false;
     }
     const store = {
       activeTabId: this.activeTabId,
       tabs: this.tabs,
     };
     setShared(STORE_KEY, store);
-    return saveStore(store);
+
+    // Notes that could not be read must not be overwritten
+    const saved = !this.loadFailed && (await saveStore(store));
+    if (!saved && !this.saveFailed) {
+      notify({ title: "筆記沒有存到檔案", body: "請先把內容複製到別的地方，再關閉視窗。", level: "error" });
+    }
+    this.saveFailed = !saved;
+    return saved;
   }
 
   switchTab(tabId, cx) {
@@ -223,6 +240,7 @@ export default class Scratchpad extends View {
       currentTab.content = this.editor.value();
     }
 
+    this.isCleanDefault = false;
     const newId = "tab-" + Date.now().toString(36);
     const num = this.tabs.length + 1;
     const newTab = createDefaultTab(newId, `Note ${num}`);
@@ -243,13 +261,33 @@ export default class Scratchpad extends View {
     const idx = this.tabs.findIndex((t) => t.id === tabId);
     if (idx < 0) return;
 
-    this.tabs.splice(idx, 1);
+    if (this.activeTabId === tabId && this.editor) this.tabs[idx].content = this.editor.value();
+    const [closed] = this.tabs.splice(idx, 1);
+    this.rememberRemoved(closed, idx);
     if (this.activeTabId === tabId) {
       const nextIdx = Math.max(0, idx - 1);
       this.activeTabId = this.tabs[nextIdx].id;
       this.setupEditor(this.getActiveTab(), cx);
     }
 
+    this.saveNow();
+    cx.notify();
+  }
+
+  rememberRemoved(tab, index) {
+    if (tab.content) this.removed = { tab: { ...tab }, index };
+  }
+
+  restoreRemoved(cx) {
+    if (!this.removed) return;
+    const { tab, index } = this.removed;
+    this.removed = null;
+    const cleared = this.tabs.find((t) => t.id === tab.id);
+    if (cleared) cleared.content = tab.content;
+    else this.tabs.splice(index, 0, tab);
+
+    this.activeTabId = tab.id;
+    this.setupEditor(this.getActiveTab(), cx);
     this.saveNow();
     cx.notify();
   }
@@ -267,6 +305,7 @@ export default class Scratchpad extends View {
       const tab = this.tabs.find((t) => t.id === this.renamingTabId);
       if (tab && val) {
         tab.title = val;
+        this.isCleanDefault = false;
       }
       this.renamingTabId = null;
       this.renameInput = null;
@@ -284,24 +323,21 @@ export default class Scratchpad extends View {
 
     this.copied = true;
     cx.notify();
-    if (cx.timer?.after) {
-      cx.timer.after(1500, (cx) => {
-        this.copied = false;
-        cx.notify();
-      });
-    } else {
-      setTimeout(() => {
-        this.copied = false;
-        cx.notify();
-      }, 1500);
-    }
+    cx.timer.after(COPIED_LABEL_MS, (cx) => {
+      this.copied = false;
+      cx.notify();
+    });
   }
 
   clearCurrent(cx) {
+    const active = this.getActiveTab();
+    if (active) {
+      const content = this.editor ? this.editor.value() : active.content;
+      this.rememberRemoved({ ...active, content }, this.tabs.indexOf(active));
+    }
     if (this.editor) {
       this.editor.set_value("");
     }
-    const active = this.getActiveTab();
     if (active) {
       active.content = "";
       active.updatedAt = Date.now();
@@ -431,6 +467,21 @@ export default class Scratchpad extends View {
         h_flex()
           .gap(6)
           .items_center()
+          .when(Boolean(this.removed), (el) =>
+            el.child(
+              div()
+                .id("scratchpad-restore")
+                .px(6)
+                .py(3)
+                .rounded(5)
+                .cursor_pointer()
+                .hover((s) => s.bg(t.hover))
+                .text_size(11)
+                .text_color(t.foreground)
+                .on_click((_e, cx) => this.restoreRemoved(cx))
+                .child(`↩ 復原「${this.removed.tab.title}」`)
+            )
+          )
           // Copy All
           .child(
             div()

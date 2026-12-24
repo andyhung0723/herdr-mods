@@ -60,15 +60,12 @@ async function harness(overrides = {}) {
     }),
     settings: () => ({ font_family: "JetBrains Mono" }),
     props: () => ({ overlay: "overlay-123" }),
+    notify: (n) => events.push(["notify", n]),
     ...overrides,
   };
 
-  const context = vm.createContext({
-    console,
-    Date,
-    setTimeout,
-    clearTimeout,
-  });
+  // Herdr has no setTimeout: a mod that calls it breaks there, so it must break here too
+  const context = vm.createContext({ console, Date });
 
   const synthetic = (values) =>
     new vm.SyntheticModule(
@@ -107,7 +104,7 @@ async function harness(overrides = {}) {
     }
     set_value(v) {
       this._val = v;
-      for (const h of this._handlers) h({}, {});
+      for (const h of this._handlers) h({}, cx);
     }
     set_soft_wrap(w) {
       this.softWrap = w;
@@ -176,6 +173,7 @@ async function harness(overrides = {}) {
     events,
     clipboard,
     sharedMap,
+    fileMap,
     getFocusCalls: () => focusCalls,
   };
 }
@@ -271,4 +269,123 @@ test("Scratchpad quick actions: copyAll, clearCurrent", async () => {
   pad.clearCurrent(cx);
   assert.equal(pad.editor.value(), "");
   assert.equal(pad.getActiveTab().content, "");
+});
+
+const STORE_PATH = "/app-home/data/scratchpad/store.json";
+const storeWith = (...contents) =>
+  JSON.stringify({
+    activeTabId: "t0",
+    tabs: contents.map((content, i) => ({ id: `t${i}`, title: `Note ${i}`, content, updatedAt: 100 })),
+  });
+const settle = () => new Promise((r) => setTimeout(r, 10));
+
+test("typing is saved to disk without setTimeout", async () => {
+  const { View, cx, fileMap } = await harness();
+  const pad = new View();
+  pad.init({ role: "dialog", overlay: "o" }, cx);
+  await settle();
+
+  pad.editor.set_value("remember this");
+  await settle();
+
+  assert.match(fileMap.get(STORE_PATH), /remember this/);
+});
+
+test("an unreadable store is backed up before anything overwrites it", async () => {
+  const { storage, fileMap } = await harness();
+  fileMap.set(STORE_PATH, '{"tabs": [{"content": "precious"');
+
+  assert.equal(await storage.loadStore(), null);
+
+  const backups = [...fileMap.keys()].filter((path) => path.includes("store.corrupt-"));
+  assert.equal(backups.length, 1);
+  assert.match(fileMap.get(backups[0]), /precious/);
+});
+
+test("closing before the notes have loaded does not replace them with an empty note", async () => {
+  const { View, cx, fileMap } = await harness();
+  fileMap.set(STORE_PATH, storeWith("precious"));
+
+  const pad = new View();
+  pad.init({ role: "dialog", overlay: "o" }, cx);
+  await pad.close(cx);
+  await settle();
+
+  assert.match(fileMap.get(STORE_PATH), /precious/);
+});
+
+test("a failed save is reported once and never falls back to overwriting through a shell", async () => {
+  const { View, cx, events } = await harness({
+    writeTextFile: async () => {
+      throw new Error("stale snapshot");
+    },
+  });
+  const pad = new View();
+  pad.init({ role: "dialog", overlay: "o" }, cx);
+  await settle();
+
+  pad.editor.set_value("one");
+  await settle();
+  pad.editor.set_value("two");
+  await settle();
+
+  assert.equal(events.filter((e) => e[0] === "notify" && e[1].level === "error").length, 1);
+  assert.equal(events.filter((e) => e[0] === "exec" && e[1] === "sh").length, 0);
+});
+
+test("a closed or cleared note can be restored", async () => {
+  const { View, cx, fileMap } = await harness();
+  fileMap.set(STORE_PATH, storeWith("first", "second", "third"));
+  const pad = new View();
+  pad.init({ role: "dialog", overlay: "o" }, cx);
+  await settle();
+
+  pad.closeTab("t1", cx);
+  assert.deepEqual(Array.from(pad.tabs, (t) => t.content), ["first", "third"]);
+  pad.restoreRemoved(cx);
+  assert.deepEqual(Array.from(pad.tabs, (t) => t.content), ["first", "second", "third"]);
+  assert.equal(pad.activeTabId, "t1");
+
+  pad.clearCurrent(cx);
+  assert.equal(pad.getActiveTab().content, "");
+  pad.restoreRemoved(cx);
+  assert.equal(pad.editor.value(), "second");
+  assert.equal(pad.tabs.length, 3);
+  assert.equal(pad.removed, null);
+});
+
+test("notes that could not be read are not overwritten", async () => {
+  const { View, cx, events } = await harness({
+    readTextFile: async () => {
+      throw new Error("larger than 1 MiB");
+    },
+  });
+  const pad = new View();
+  pad.init({ role: "dialog", overlay: "o" }, cx);
+  await settle();
+  pad.editor.set_value("new text");
+  await settle();
+
+  assert.equal(events.filter((e) => e[0] === "writeTextFile").length, 0);
+  assert.ok(events.some((e) => e[0] === "notify" && e[1].level === "error"));
+});
+
+test("typing before the notes have loaded keeps both the new text and the old notes", async () => {
+  const { storage, View, cx, fileMap } = await harness();
+  const [defaultTab] = storage.getDefaultStore().tabs;
+  const store = JSON.parse(storeWith("precious"));
+  store.tabs[0].id = store.activeTabId = defaultTab.id;
+  fileMap.set(STORE_PATH, JSON.stringify(store));
+
+  const pad = new View();
+  pad.init({ role: "dialog", overlay: "o" }, cx);
+  pad.editor.set_value("typed right away");
+  await settle();
+  pad.editor.set_value("typed right away, and more");
+  await settle();
+
+  assert.deepEqual(
+    JSON.parse(fileMap.get(STORE_PATH)).tabs.map((t) => t.content),
+    ["precious", "typed right away, and more"]
+  );
 });
