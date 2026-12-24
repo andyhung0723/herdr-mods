@@ -11,7 +11,7 @@
      - 🚀 **Dev Servers** 優先高亮展示（Node.js, Vite, Next.js, FastAPI, PostgreSQL, Redis 等）。
      - 🛡️ **System / Protected** 自動識別防護（如 `ControlCenter`, `rapportd` 等，防止誤殺）。
      - 🌐 **Open in Browser**：點擊直接在瀏覽器開啟 `http://localhost:<port>`。
-     - 🛑 **Kill Process**：一鍵發送 `SIGTERM`（或強制 `SIGKILL`）釋放佔用 Port。
+     - 🛑 **Kill Process**：按兩次發送 `SIGTERM` 釋放佔用 Port；程序不肯結束時按鈕會變成 **Force kill**，再按才送 `SIGKILL`。
      - 支援 `All` 與 `🚀 Dev Only` 快速過濾。
    - **分頁 B：Docker Containers**：
      - 自動檢測 Docker CLI 與背景 Daemon（相容 OrbStack 與 Docker Desktop）。

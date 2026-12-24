@@ -76,12 +76,12 @@ const MOCK_SCAN_DATA = {
   },
 };
 
-async function harness() {
+async function harness({ killResult = { ok: true, exited: true }, layout = () => ({ id: "root", children: [{ id: "panel", size: { px: 420 } }] }), window = () => ({ visible: true }) } = {}) {
   const events = [];
   const api = {
     home: () => "/home/user",
     appHome: () => "/home/user/.config/herdr-app",
-    layout: () => ({ id: "root", children: [{ id: "panel", size: { px: 420 } }] }),
+    layout,
     exec: async (cmd, args = []) => {
       events.push(["exec", cmd, args]);
       if (cmd === "python3") {
@@ -89,7 +89,7 @@ async function harness() {
           return { code: 0, stdout: JSON.stringify(MOCK_SCAN_DATA), stderr: "" };
         }
         if (args.includes("--action") && args[args.indexOf("--action") + 1] === "kill-pid") {
-          return { code: 0, stdout: JSON.stringify({ ok: true, pid: Number(args[args.indexOf("--pid") + 1]) }), stderr: "" };
+          return { code: 0, stdout: JSON.stringify({ pid: Number(args[args.indexOf("--pid") + 1]), ...killResult }), stderr: "" };
         }
         if (args.includes("--action") && args[args.indexOf("--action") + 1] === "docker-action") {
           return { code: 0, stdout: JSON.stringify({ ok: true, container: "c123456789ab", action: "restart" }), stderr: "" };
@@ -124,6 +124,8 @@ async function harness() {
     },
     setShared: (k, v) => events.push(["setShared", k, v]),
     shared: () => null,
+    notify: (n) => events.push(["toast", n]),
+    window,
   };
 
   const context = vm.createContext({});
@@ -166,7 +168,7 @@ async function harness() {
     spawn: (fn) => {
       pending.push(Promise.resolve().then(() => fn(cx)));
     },
-    timer: { every: (ms) => events.push(["timer.every", ms]) },
+    timer: { every: (ms, fn) => events.push(["timer.every", ms, fn]), after: (ms, fn) => events.push(["timer.after", ms, fn]) },
     notify: () => events.push(["notify"]),
   };
   const settle = async () => {
@@ -237,4 +239,112 @@ test("kill action triggers reload", async () => {
   await view.handleKill(12345, cx);
   assert.equal(view.killingPid, null);
   assert.ok(events.some((e) => e[0] === "exec" && e[2].includes("kill-pid")));
+});
+
+const signalsSent = (events) =>
+  events.filter((e) => e[0] === "exec" && e[2].includes("kill-pid")).map((e) => e[2][e[2].indexOf("--signal") + 1]);
+
+test("Kill asks for a second click and forgets the first one after a moment", async () => {
+  const { View, cx, settle, events } = await harness();
+  const view = new View();
+  view.init({}, cx);
+  await settle();
+
+  await view.requestKill(12345, cx);
+  assert.deepEqual(signalsSent(events), []);
+
+  events.find((e) => e[0] === "timer.after")[2](cx);
+  await view.requestKill(12345, cx);
+  assert.deepEqual(signalsSent(events), []);
+
+  await view.requestKill(12345, cx);
+  assert.deepEqual(signalsSent(events), ["15"]);
+});
+
+test("a process that ignores SIGTERM is reported and can then be force killed", async () => {
+  const { View, cx, settle, events } = await harness({ killResult: { ok: true, exited: false } });
+  const view = new View();
+  view.init({}, cx);
+  await settle();
+
+  await view.requestKill(12345, cx);
+  await view.requestKill(12345, cx);
+  assert.deepEqual(signalsSent(events), ["15"]);
+  assert.match(events.find((e) => e[0] === "toast")[1].title, /still running/i);
+
+  await view.requestKill(12345, cx);
+  assert.deepEqual(signalsSent(events), ["15", "9"]);
+});
+
+test("a refused kill shows the reason and never escalates by itself", async () => {
+  const { View, cx, settle, events } = await harness({ killResult: { ok: false, error: "Permission denied killing PID 12345" } });
+  const view = new View();
+  view.init({}, cx);
+  await settle();
+
+  await view.handleKill(12345, cx);
+
+  assert.deepEqual(signalsSent(events), ["15"]);
+  assert.match(events.find((e) => e[0] === "toast")[1].body, /Permission denied/);
+});
+
+const servicesBlock = { id: "services", content: { mod: "services-inspector" } };
+const reloadCounter = (view, events, cx) => {
+  let reloads = 0;
+  view.reload = () => reloads++;
+  const timers = events.filter((e) => e[0] === "timer.every");
+  return (ms) => {
+    reloads = 0;
+    timers.filter((e) => e[1] === ms).forEach((e) => e[2](cx));
+    return reloads;
+  };
+};
+
+test("ports are scanned only while the panel is on screen, and right away when it comes back", async () => {
+  const stack = { type: "stack", active: "services", children: [{ id: "files" }, servicesBlock] };
+  const panel = { id: "panel", hidden: false, children: [stack] };
+  const windowState = { visible: true };
+  const { View, cx, settle, events } = await harness({ layout: () => ({ children: [panel] }), window: () => windowState });
+  const view = new View();
+  view.init({}, cx);
+  await settle();
+  const reloadsAfter = reloadCounter(view, events, cx);
+
+  assert.equal(reloadsAfter(1000), 0);
+  assert.equal(reloadsAfter(4000), 1);
+
+  for (const [hide, show] of [
+    [() => (stack.active = "files"), () => (stack.active = "services")],
+    [() => (panel.hidden = true), () => (panel.hidden = false)],
+    [() => (windowState.visible = false), () => (windowState.visible = true)],
+  ]) {
+    hide();
+    assert.equal(reloadsAfter(1000) + reloadsAfter(4000), 0);
+    show();
+    assert.equal(reloadsAfter(1000), 1);
+    assert.equal(reloadsAfter(1000), 0);
+  }
+});
+
+test("the services dialog keeps scanning although the panel shows something else", async () => {
+  const layout = () => ({ type: "stack", active: "files", children: [{ id: "files" }, servicesBlock] });
+  const { View, cx, settle, events } = await harness({ layout });
+  const view = new View();
+  view.init({ role: "dialog", overlay: "o" }, cx);
+  await settle();
+  assert.equal(reloadCounter(view, events, cx)(4000), 1);
+});
+
+test("a PID is no longer offered for a one-click force kill once its process is gone", async () => {
+  const { View, cx, settle, events } = await harness({ killResult: { ok: true, exited: false } });
+  const view = new View();
+  view.init({}, cx);
+  await settle();
+
+  const gonePid = 999999; // not among the scanned ports
+  await view.handleKill(gonePid, cx);
+  await view.requestKill(gonePid, cx);
+
+  assert.deepEqual(signalsSent(events), ["15"]);
+  assert.equal(view.killLabel(gonePid), "Confirm?");
 });

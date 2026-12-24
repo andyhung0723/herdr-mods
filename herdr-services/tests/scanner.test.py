@@ -2,9 +2,12 @@
 """Unit tests for services scanner.py logic."""
 
 import os
+import signal
+import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 # Add mod dir to path
 MOD_DIR = Path(__file__).resolve().parent.parent / "mods" / "services-inspector"
@@ -69,6 +72,32 @@ class TestScanner(unittest.TestCase):
         res_nonexist = scanner.kill_pid(99999999)
         self.assertFalse(res_nonexist["ok"])
         self.assertIn("does not exist", res_nonexist["error"])
+
+    def start(self, script):
+        proc = subprocess.Popen(["sh", "-c", f"{script}; echo ready; while :; do sleep 0.1; done"], stdout=subprocess.PIPE)
+        self.addCleanup(proc.stdout.close)
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        proc.stdout.readline()
+        return proc
+
+    def test_kill_reports_whether_the_process_exited(self):
+        cooperative = self.start(":")
+        self.assertEqual(scanner.kill_pid(cooperative.pid, 15).get("exited"), True)
+
+        stubborn = self.start("trap '' TERM")
+        self.assertEqual(scanner.kill_pid(stubborn.pid, 15).get("exited"), False)
+        self.assertIsNone(stubborn.poll())
+        self.assertEqual(scanner.kill_pid(stubborn.pid, 9).get("exited"), True)
+        self.assertEqual(stubborn.wait(), -signal.SIGKILL)
+
+    def test_kill_refuses_a_protected_process(self):
+        proc = self.start(":")
+        with mock.patch.object(scanner, "PROTECTED_PROCESSES", {"echo ready"}):
+            res = scanner.kill_pid(proc.pid, 9)
+        self.assertFalse(res["ok"])
+        self.assertIn("protected", res["error"])
+        self.assertIsNone(proc.poll())
 
     def test_scan_ports_structure(self):
         ports = scanner.scan_ports()

@@ -4,7 +4,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import {
   theme, props, closeOverlay, openOverlay, setShared, shared,
-  exec, home, layout,
+  exec, home, layout, notify, window,
 } from "herdr";
 import { fetchServicesData, killProcess, controlDocker } from "./collector.js";
 
@@ -21,6 +21,9 @@ const ICON_PLAY = `mods/${MOD}/play.svg`;
 const ICON_STOP = `mods/${MOD}/stop.svg`;
 const ICON_X = `mods/${MOD}/x.svg`;
 const OVERLAY_KEY = "services-inspector.open-overlay";
+const CONFIRM_KILL_MS = 3000;
+const SIGTERM = 15;
+const SIGKILL = 9;
 
 function getPanelWidth() {
   const l = typeof layout === "function" ? layout() : null;
@@ -40,6 +43,18 @@ function getPanelWidth() {
   return typeof px === "number" && !isNaN(px) ? px : null;
 }
 
+/** Whether the panel shows this mod; null when the layout has no block for it. */
+function shownInLayout(node, shown = true) {
+  if (!node) return null;
+  if (node.hidden) shown = false;
+  if (node.content?.mod === MOD) return shown;
+  for (const child of node.children ?? []) {
+    const found = shownInLayout(child, shown && (!node.active || node.active === child.id));
+    if (found !== null) return found;
+  }
+  return null;
+}
+
 export default class ServicesInspector extends View {
   init(initialProps, cx) {
     this.asyncCx = cx;
@@ -55,15 +70,22 @@ export default class ServicesInspector extends View {
     this.searchQuery = "";
 
     this.killingPid = null;
+    this.confirmingPid = null;
+    this.stubbornPids = new Set(); // still running after SIGTERM
     this.dockerActionId = null;
     this.lastWidthBucket = null;
     this.reloadInflight = false;
+    this.wasOnScreen = true;
 
     this.handle = cx.focus_handle();
     if (this.role === "dialog") this.handle.focus();
 
-    // Fast check: responsive width & periodic refresh
+    // Fast check: responsive width & catching up when shown again
     cx.timer.every(1000, (tcx) => {
+      const onScreen = this.isOnScreen();
+      if (onScreen && !this.wasOnScreen) this.reload(tcx, false);
+      this.wasOnScreen = onScreen;
+
       const w = getPanelWidth();
       const bucket = w === null ? "normal" : w < 360 ? "very-narrow" : w < 420 ? "narrow" : "normal";
       if (bucket !== this.lastWidthBucket) {
@@ -74,10 +96,15 @@ export default class ServicesInspector extends View {
 
     // Auto-refresh services every 4 seconds
     cx.timer.every(4000, (tcx) => {
-      this.reload(tcx, false);
+      if (this.isOnScreen()) this.reload(tcx, false);
     });
 
     this.reload(cx, true);
+  }
+
+  isOnScreen() {
+    if (window()?.visible === false) return false;
+    return this.role === "dialog" || shownInLayout(layout()) !== false;
   }
 
   async reload(cx, force = false) {
@@ -90,6 +117,8 @@ export default class ServicesInspector extends View {
     try {
       const res = await fetchServicesData({ mode: "all", force });
       this.data = res;
+      const listed = new Set((res?.ports ?? []).map((p) => p.pid));
+      this.stubbornPids = new Set([...this.stubbornPids].filter((pid) => listed.has(pid)));
       this.error = null;
     } catch (err) {
       this.error = String(err);
@@ -100,15 +129,33 @@ export default class ServicesInspector extends View {
     }
   }
 
-  async handleKill(pid, cx) {
+  async requestKill(pid, cx) {
+    if (this.stubbornPids.has(pid)) return this.handleKill(pid, cx, SIGKILL);
+    if (this.confirmingPid === pid) {
+      this.confirmingPid = null;
+      return this.handleKill(pid, cx);
+    }
+    this.confirmingPid = pid;
+    cx?.notify?.();
+    (this.asyncCx ?? cx)?.timer?.after?.(CONFIRM_KILL_MS, (tcx) => {
+      if (this.confirmingPid !== pid) return;
+      this.confirmingPid = null;
+      tcx?.notify?.();
+    });
+  }
+
+  async handleKill(pid, cx, signal = SIGTERM) {
     if (!pid || this.killingPid) return;
     this.killingPid = pid;
     (cx ?? this.asyncCx)?.notify?.();
     try {
-      const res = await killProcess(pid, 15);
+      const res = await killProcess(pid, signal);
+      this.stubbornPids.delete(pid);
       if (!res.ok) {
-        // Try SIGKILL if SIGTERM was rejected or failed
-        await killProcess(pid, 9);
+        notify({ title: `Could not kill PID ${pid}`, body: res.error, level: "error" });
+      } else if (res.exited === false) {
+        this.stubbornPids.add(pid);
+        notify({ title: `PID ${pid} is still running`, body: "It ignored the request to quit. Use Force kill to end it.", level: "warning" });
       }
       await this.reload(this.asyncCx, true);
     } catch (err) {
@@ -117,6 +164,12 @@ export default class ServicesInspector extends View {
       this.killingPid = null;
       (this.asyncCx ?? cx)?.notify?.();
     }
+  }
+
+  killLabel(pid) {
+    if (this.killingPid === pid) return "Killing...";
+    if (this.stubbornPids.has(pid)) return "Force kill";
+    return this.confirmingPid === pid ? "Confirm?" : "Kill";
   }
 
   async handleDockerAction(containerId, action, cx) {
@@ -607,8 +660,8 @@ export default class ServicesInspector extends View {
                 .text_size(11)
                 .font_medium()
                 .text_color(isKilling ? t.muted : (t.accentForeground ?? "#ffffff"))
-                .on_click((_e, clickCx) => this.handleKill(p.pid, clickCx))
-                .child(isKilling ? "Killing..." : "Kill")
+                .on_click((_e, clickCx) => this.requestKill(p.pid, clickCx))
+                .child(this.killLabel(p.pid))
             )
           )
           .when(Boolean(p.isProtected), (el) =>

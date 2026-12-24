@@ -43,6 +43,8 @@ DEV_PORT_RANGES = [
     (3306, 3307),   # MySQL
 ]
 
+KILL_GRACE_SEC = 1.5
+
 PROTECTED_PROCESSES = {
     "launchd", "kernel_task", "ControlCenter", "ControlCe", "rapportd",
     "identityservicesd", "sharingd", "AirPlayXPCHelper",
@@ -318,6 +320,27 @@ def scan_docker() -> dict:
         }
 
 
+def describe_process(pid: int) -> str:
+    """The process as "<user> <command line>"; empty once it is gone."""
+    res = subprocess.run(["ps", "-o", "user=,command=", "-p", str(pid)], capture_output=True, text=True, timeout=2)
+    return res.stdout.strip()
+
+
+def is_running(pid: int) -> bool:
+    res = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, timeout=2)
+    state = res.stdout.strip()
+    return bool(state) and not state.startswith("Z")
+
+
+def wait_for_exit(pid: int) -> bool:
+    deadline = time.monotonic() + KILL_GRACE_SEC
+    while is_running(pid):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.1)
+    return True
+
+
 def kill_pid(pid: int, sig_num: int = 15) -> dict:
     my_pid = os.getpid()
     if pid == my_pid or pid <= 100:
@@ -329,10 +352,16 @@ def kill_pid(pid: int, sig_num: int = 15) -> dict:
     except OSError:
         return {"ok": False, "error": f"Process PID {pid} does not exist"}
 
+    # The PID may belong to another process by now, so don't rely on the list the user saw
+    user, _, command = describe_process(pid).partition(" ")
+    command = command.strip()
+    if is_protected_process(pid, os.path.basename(command.split(" ")[0]), user, command):
+        return {"ok": False, "error": f"PID {pid} is a protected process"}
+
     try:
         target_sig = signal.SIGKILL if sig_num == 9 else signal.SIGTERM
         os.kill(pid, target_sig)
-        return {"ok": True, "pid": pid, "signal": sig_num}
+        return {"ok": True, "pid": pid, "signal": sig_num, "exited": wait_for_exit(pid)}
     except PermissionError:
         return {"ok": False, "error": f"Permission denied killing PID {pid}"}
     except Exception as e:
