@@ -9,8 +9,8 @@ async function harness({ props: customProps = {}, exec: customExec = null, sideb
 
   const api = {
     spaces: () => [
-      { id: "sp1", name: "eForm", active: true, tabs: [{ id: "t1" }] },
-      { id: "sp2", name: "AI Media", active: false, tabs: [{ id: "t2" }] },
+      { id: "sp1", name: "Acme", active: true, tabs: [{ id: "t1" }] },
+      { id: "sp2", name: "Sample App", active: false, tabs: [{ id: "t2" }] },
     ],
     machines: () => [],
     panes: () => [],
@@ -155,7 +155,7 @@ test("enhanced-spaces renders custom svg, full-color image, and opens icon picke
   assert.ok(svgsLoaded.includes("icons/spaces/my-team.svg"), "Should render custom svg icon");
   assert.ok(imagesLoaded.includes("icons/spaces/brand-logo.png"), "Should render custom image icon");
 
-  instance.openIconPicker({ id: "sp1", name: "eForm" });
+  instance.openIconPicker({ id: "sp1", name: "Acme" });
   assert.ok(
     events.some(
       ([type, spec]) =>
@@ -176,8 +176,8 @@ test("enhanced-spaces renders custom svg, full-color image, and opens icon picke
 
 test("enhanced-spaces icon picker always renders .png custom icons with image() even in monochrome mode", async () => {
   const { View, svgsLoaded, imagesLoaded, cx } = await harness({
-    props: { iconPicker: true, spaceId: "sp1", spaceName: "eForm" },
-    exec: async () => ({ code: 0, stdout: "eForm.png\nlogo.svg\n" }),
+    props: { iconPicker: true, spaceId: "sp1", spaceName: "Acme" },
+    exec: async () => ({ code: 0, stdout: "Acme.png\nlogo.svg\n" }),
   });
 
   const instance = new View();
@@ -186,15 +186,15 @@ test("enhanced-spaces icon picker always renders .png custom icons with image() 
   await new Promise((r) => setTimeout(r, 10));
   instance.render(cx);
 
-  assert.ok(imagesLoaded.includes("icons/spaces/eForm.png"), "PNG custom icon must render via image()");
-  assert.equal(svgsLoaded.includes("icons/spaces/eForm.png"), false, "PNG custom icon must NOT render via svg()");
+  assert.ok(imagesLoaded.includes("icons/spaces/Acme.png"), "PNG custom icon must render via image()");
+  assert.equal(svgsLoaded.includes("icons/spaces/Acme.png"), false, "PNG custom icon must NOT render via svg()");
   assert.ok(svgsLoaded.includes("icons/spaces/logo.svg"), "SVG custom icon in monochrome mode renders via svg()");
 });
 
 test("enhanced-spaces renders custom avatars in collapsed rail mode (76px)", async () => {
   const { View, svgsLoaded, imagesLoaded, sharedMap, cx } = await harness({ sidebarPx: 76 });
   sharedMap.set("space.icons", {
-    sp1: { kind: "image", value: "icons/spaces/eForm.png" },
+    sp1: { kind: "image", value: "icons/spaces/Acme.png" },
     sp2: { kind: "svg", value: "icons/spaces/team.svg" },
   });
 
@@ -202,6 +202,6 @@ test("enhanced-spaces renders custom avatars in collapsed rail mode (76px)", asy
   instance.init({}, cx);
   const rendered = instance.render(cx);
   assert.ok(rendered);
-  assert.ok(imagesLoaded.includes("icons/spaces/eForm.png"), "Collapsed rail should render custom PNG space avatar");
+  assert.ok(imagesLoaded.includes("icons/spaces/Acme.png"), "Collapsed rail should render custom PNG space avatar");
   assert.ok(svgsLoaded.includes("icons/spaces/team.svg"), "Collapsed rail should render custom SVG space avatar");
 });

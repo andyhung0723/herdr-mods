@@ -457,21 +457,21 @@ test("right-click menu supports inline rename, persists alias, uses alias on Res
 
 test("resolveActiveWorkspace prefers focused cwd and pane cwd over space initial folder", async () => {
   const env1 = await loadModWithMocks({
-    spaces: [{ id: "sp-1", name: "playground", folder: "/work/AI-Media", active: true }],
+    spaces: [{ id: "sp-1", name: "playground", folder: "/work/sample-app", active: true }],
     focused: { space: "sp-1", tab: "tb-1", pane: "p-1", cwd: "/work/herdr-mods" },
     panes: [{ pane: "p-1", tab: "tb-1", focused: true, cwd: "/work/herdr-mods" }],
   });
   assert.equal(env1.main.resolveActiveWorkspace().folder, "/work/herdr-mods");
 
   const env2 = await loadModWithMocks({
-    spaces: [{ id: "sp-1", name: "playground", folder: "/work/AI-Media", active: true }],
+    spaces: [{ id: "sp-1", name: "playground", folder: "/work/sample-app", active: true }],
     focused: { space: "sp-1", tab: "tb-1", pane: "p-1", cwd: null },
     panes: [{ pane: "p-1", tab: "tb-1", focused: true, cwd: "/work/from-pane" }],
   });
   assert.equal(env2.main.resolveActiveWorkspace().folder, "/work/from-pane");
 
   const env3 = await loadModWithMocks({
-    spaces: [{ id: "sp-1", name: "playground", folder: "/work/AI-Media", active: true }],
+    spaces: [{ id: "sp-1", name: "playground", folder: "/work/sample-app", active: true }],
     focused: { space: "sp-1", tab: "tb-1", pane: "p-1", terminal: "t63", cwd: null },
     panes: [{ pane: "p-1", tab: "tb-1", terminal: "t63", focused: true, cwd: null }],
     terminals: [

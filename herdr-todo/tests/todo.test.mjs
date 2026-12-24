@@ -438,7 +438,7 @@ test("resolveAvailableAgents matches Agents sidebar names without internal termi
         folder: "/home/user/playground",
         active: true,
         tabs: [
-          { id: "tab1", index: 1, name: "Paliw", named: true },
+          { id: "tab1", index: 1, name: "Backend", named: true },
           { id: "tab2", index: 4, name: "4", named: false },
           { id: "tab3", index: 5, name: "5", named: false },
           { id: "tab4", index: 6, name: "6", named: false },
@@ -491,7 +491,7 @@ test("resolveAvailableAgents matches Agents sidebar names without internal termi
         space_name: "playground",
         tab: "tab1",
         tab_index: 1,
-        tab_name: "Paliw",
+        tab_name: "Backend",
         status: "working",
         app: "claude-code",
         program: { key: "claude", name: "Claude Code", agent: true },
@@ -546,8 +546,8 @@ test("resolveAvailableAgents matches Agents sidebar names without internal termi
 
   const { candidates, selected } = store.resolveAvailableAgents();
   assert.equal(candidates.length, 4);
-  assert.equal(candidates[0].label, "playground · Paliw");
-  assert.equal(candidates[0].shortLabel, "Paliw");
+  assert.equal(candidates[0].label, "playground · Backend");
+  assert.equal(candidates[0].shortLabel, "Backend");
   assert.equal(candidates[1].label, "playground · herdr 相關");
   assert.equal(candidates[1].shortLabel, "herdr 相關");
   assert.equal(candidates[2].label, "playground · Claude Code #5");
