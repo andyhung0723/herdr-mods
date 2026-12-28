@@ -10,8 +10,8 @@ permissions:
 
 jobs:
   test:
-    # The mods call macOS tools (trash, osascript, security, lsof)
-    runs-on: macos-latest
+    # The mods need macOS, but the tests replace its tools with stand-ins
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
