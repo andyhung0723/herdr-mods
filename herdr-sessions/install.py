@@ -207,7 +207,7 @@ def main() -> int:
 
         update_layout(layout_path, args.dry_run, uninstall=args.uninstall)
         if not args.dry_run:
-            print("Done. Run 'herdr-app do app.reload' or restart Herdr to apply.")
+            print("Done. Run 'herdr-app do app.restart' to apply.")
         return 0
     except InstallError as exc:
         print(f"Error: {exc}", file=sys.stderr)
