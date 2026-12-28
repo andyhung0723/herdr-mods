@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import vm from "node:vm";
 
-async function workspace(mod, read = async () => ({ code: 1 }), { secondSpace = false } = {}) {
+async function workspace(mod, read = async () => ({ code: 1 }), { secondSpace = false, sidebarWidth = null } = {}) {
   const elements = new Map(), state = new Map(), orders = [], events = [], timers = [];
   const focus = { space: "s", tab: "tab", pane: "p1" };
   const tabs = [{ id: "tab", index: 1, active: true, name: "Repo", named: true }, { id: "next", index: 2, name: "Next", named: true }];
@@ -21,7 +21,7 @@ async function workspace(mod, read = async () => ({ code: 1 }), { secondSpace = 
     ] });
     panes.push({ pane: "p4", tab: "other-tab", terminal: "t3", program: { name: "Claude", agent: true }, status: "idle" });
   }
-  const pending = [], terminals = [], images = [];
+  const pending = [], terminals = [], images = [], svgs = [];
   const cx = {
     notify() {}, stop_propagation() {}, spawn(task) { pending.push(task(cx)); },
     timer: { every() {}, after: (_, fn) => timers.push(fn) },
@@ -31,12 +31,12 @@ async function workspace(mod, read = async () => ({ code: 1 }), { secondSpace = 
     agents: () => panes.map(p => ({ ...p, address: p.terminal, space: "s", space_name: "Space", pane_name: p.name })),
     setAgentOrder: order => orders.push(Array.from(order)), terminals: () => terminals,
     theme: () => ({}), shared: key => state.get(key), setShared: (key, value) => state.set(key, value),
-    layout: () => ({ children: blocks }), props: () => ({ workspaceTree: true, workspaceNav: true }),
+    layout: () => ({ children: sidebarWidth === null ? blocks : [{ id: "sidebar", size: { px: sidebarWidth }, children: blocks }] }), props: () => ({ workspaceTree: true, workspaceNav: true }),
     run(cmd, args) {
       events.push([cmd, { ...args }]);
       if (cmd === "layout.show" || cmd === "layout.hide") blocks.find(b => b.id === args.id).hidden = cmd === "layout.hide";
     },
-    setBadge() {}, openOverlay() {}, closeOverlay() {}, window() {}, exec: read, hc: async () => ({ code: 1 }), watchFolder() {}, appHome: () => "/app",
+    setBadge() {}, openOverlay() {}, closeOverlay() {}, window() {}, exec: read, hc: async () => ({ code: 1 }), watchFolder() {}, appHome: () => "/app", settings: () => ({ zoom: 1 }),
   };
   function element() {
     const node = new Proxy({ childNodes: [] }, { get: (target, key) => {
@@ -53,7 +53,7 @@ async function workspace(mod, read = async () => ({ code: 1 }), { secondSpace = 
     return node;
   }
   const context = vm.createContext({ localStorage: { getItem() {}, setItem() {}, removeItem() {} } });
-  const imports = { herdr: api, "gpui-kit": { View: class {}, div: element, svg: element, image: path => { images.push(path); return element(); } }, "gpui-base": { HoverCard: { new: element }, v_flex: element, h_flex: element } };
+  const imports = { herdr: api, "gpui-kit": { View: class {}, div: element, svg: path => { svgs.push(path); return element(); }, image: path => { images.push(path); return element(); } }, "gpui-base": { HoverCard: { new: element }, v_flex: element, h_flex: element } };
   const code = await readFile(new URL(mod, import.meta.url), "utf8");
   const source = new vm.SourceTextModule(code, { context });
   await source.link(name => new vm.SyntheticModule(Object.keys(imports[name]), function () {
@@ -64,7 +64,7 @@ async function workspace(mod, read = async () => ({ code: 1 }), { secondSpace = 
   view.init({}, cx);
   const draw = () => { elements.clear(); view.render(cx); };
   draw();
-  return { images, terminals, focus, state, tabs, spaces, orders, events, elements, timers, draw, panes, cx, pending, view, paneRects: source.namespace.paneRects,
+  return { images, svgs, terminals, focus, state, tabs, spaces, orders, events, elements, timers, draw, panes, cx, pending, view, paneRects: source.namespace.paneRects,
     click: id => elements.get(id).on_click({}, cx),
     hover: (id, on) => elements.get(id).on_hover(on, cx) };
 }
@@ -399,4 +399,139 @@ test("Activity and Workspace show Team identity and status, keeping the hc name 
     h.draw();
     assert.match(visibleText(h.elements.get(id)), /neon-explore-1234/);
   }
+});
+
+const agentsMod = "../../herdr-agents/mods/enhanced-agents/main.js";
+const reportWorking = (address, msg, extra = {}) =>
+  ({ address, state: "live", status: "working", report: { app: "claude-code", state: "working", msg }, ...extra });
+
+test("an agent with only background shells left shows 背景中 instead of 執行中 in both views", async () => {
+  for (const [mod, id] of [[tree, "workspace-pane-p3"], [agentsMod, "ag-t2"]]) {
+    const h = await workspace(mod);
+    if (mod === agentsMod) h.click("workspace-view-agents");
+    for (const [msg, label] of [
+      ["1 shell still running", "背景中"],
+      ["12 shells still running", "背景中"],
+      ["Reading files", "執行中"],
+      ["1 shell, 1 agent still running", "執行中"],
+      ["Check why 1 shell still running", "執行中"],
+      [undefined, "執行中"],
+    ]) {
+      h.terminals.splice(0, h.terminals.length, reportWorking("t2", msg));
+      h.draw();
+      const text = visibleText(h.elements.get(id));
+      assert.ok(text.includes(label), `${id} "${msg}" must show ${label}, got ${text}`);
+      assert.ok(!text.includes(label === "背景中" ? "執行中" : "背景中"));
+    }
+  }
+});
+
+test("a leftover background shell message never hides a state that needs attention", async () => {
+  for (const [mod, id] of [[tree, "workspace-pane-p3"], [agentsMod, "ag-t2"]]) {
+    const h = await workspace(mod);
+    if (mod === agentsMod) h.click("workspace-view-agents");
+    h.panes[2].status = "blocked";
+    h.terminals.push(reportWorking("t2", "1 shell still running"));
+    h.draw();
+    assert.match(visibleText(h.elements.get(id)), /待確認/);
+  }
+});
+
+test("sub-agents with only background shells left show 背景中 in both views", async () => {
+  for (const [mod, id] of [[tree, "workspace-child-k"], [agentsMod, "sub-k"]]) {
+    const h = await workspace(mod);
+    if (mod === agentsMod) h.click("workspace-view-agents");
+    h.terminals.push(reportWorking("k", "2 shells still running", { parent: "t0",
+      labels: { owner: "control-plane", provider: "claude", model: "opus", role: "implement" } }));
+    h.draw();
+    assert.match(visibleText(h.elements.get(id)), /背景中/);
+  }
+});
+
+test("a collapsed split Tab shows 背景中 only when none of its agents is really working", async () => {
+  const h = await workspace(tree);
+  h.tabs[0].status = "working";
+  h.panes[0].status = "working";
+  h.panes[1].status = "idle";
+  h.terminals.push(reportWorking("t0", "1 shell still running"));
+  h.click("expand-tab-tab");
+  h.draw();
+  assert.match(visibleText(h.elements.get("workspace-tab-tab")), /背景中/);
+  h.panes[1].status = "working";
+  h.draw();
+  assert.match(visibleText(h.elements.get("workspace-tab-tab")), /執行中/);
+});
+
+test("Activity ranks background agents after working ones and before idle ones", async () => {
+  const h = await workspace(agentsMod);
+  h.click("workspace-view-agents");
+  h.state.set("agents.sort", "priority");
+  h.panes[0].status = "working";
+  h.panes[1].status = "idle";
+  h.terminals.push(reportWorking("t0", "1 shell still running"));
+  h.draw();
+  assert.deepEqual(h.orders.at(-1), ["t2", "t0", "t1"]);
+});
+
+test("a collapsed split Tab stays 執行中 while a pane-less sub-agent is working", async () => {
+  const h = await workspace(tree);
+  h.tabs[0].status = "working";
+  h.panes[0].status = "working";
+  h.panes[1].status = "idle";
+  h.terminals.push(reportWorking("t0", "1 shell still running"), reportWorking("k", "Reading files", { parent: "t0" }));
+  h.click("expand-tab-tab");
+  h.draw();
+  assert.match(visibleText(h.elements.get("workspace-tab-tab")), /執行中/);
+});
+
+test("a collapsed split Tab shows 背景中 when only a pane-less sub-agent has background shells", async () => {
+  const h = await workspace(tree);
+  h.tabs[0].status = "working";
+  h.panes[0].status = "idle";
+  h.panes[1].status = "idle";
+  h.terminals.push(reportWorking("k", "1 shell still running", { parent: "t0" }));
+  h.click("expand-tab-tab");
+  h.draw();
+  assert.match(visibleText(h.elements.get("workspace-tab-tab")), /背景中/);
+});
+
+test("the narrow Activity rail marks background agents with the terminal icon, not the idle ring or spinner", async () => {
+  const h = await workspace(agentsMod, undefined, { sidebarWidth: 48 });
+  h.click("workspace-cycle");
+  const icons = () => {
+    h.svgs.length = 0;
+    h.draw();
+    return h.svgs.filter(path => /\/(terminal|spinner)\.svg$/.test(path));
+  };
+  assert.deepEqual(icons(), ["mods/workspace-chrome/spinner.svg"]);
+  h.terminals.push(reportWorking("t2", "1 shell still running"));
+  assert.deepEqual(icons(), ["mods/workspace-chrome/terminal.svg"]);
+});
+
+test("the top tab bar shows the terminal icon for background shells and spins only for real work", async () => {
+  const h = await workspace("../../herdr-tabs/mods/enhanced-tabs/main.js");
+  const statusIcons = () => {
+    h.svgs.length = 0;
+    h.draw();
+    return h.svgs.filter(path => /\/(terminal|spinner)\.svg$/.test(path)).map(path => path.split("/").at(-1));
+  };
+  h.tabs[0].status = "working";
+  h.panes[0].status = "working";
+  h.panes[1].status = "idle";
+  assert.deepEqual(statusIcons(), ["spinner.svg"]);
+  h.terminals.push(reportWorking("t0", "1 shell still running"));
+  assert.deepEqual(statusIcons(), ["terminal.svg"]);
+  h.panes[1].status = "working";
+  assert.deepEqual(statusIcons(), ["spinner.svg"]);
+  h.panes[1].status = "idle";
+  assert.deepEqual(statusIcons(), ["terminal.svg"]);
+  h.terminals.push(reportWorking("k", "Reading files", { parent: "t0" }));
+  assert.deepEqual(statusIcons(), ["spinner.svg"]);
+  h.panes[0].status = "idle";
+  h.terminals.splice(0, 2, reportWorking("k", "1 shell still running", { parent: "t0" }));
+  assert.deepEqual(statusIcons(), ["terminal.svg"]);
+  h.terminals[0].state = "finished";
+  assert.deepEqual(statusIcons(), ["spinner.svg"]);
+  h.tabs[0].status = "blocked";
+  assert.deepEqual(statusIcons(), []);
 });

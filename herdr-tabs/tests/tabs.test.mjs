@@ -217,6 +217,7 @@ test("enhanced-tabs - auto-scrolls when overflowing, pauses on hover, reverses a
   const base = synthetic({ h_flex: () => makeEl("h_flex") });
   const herdr = synthetic({
     spaces: () => [{ id: "sp1", active: true, tabs: [{ id: "t1", name: "Tab 1", active: true }, { id: "t2", name: "Tab 2", active: false }] }],
+    terminals: () => [],
     panes: () => [],
     focused: () => null,
     run: (act, args) => events.push([act, args]),
@@ -338,6 +339,7 @@ test("enhanced-tabs - computes traffic-light padding accurately and shows sideba
   const base = synthetic({ h_flex: () => makeEl("h_flex") });
   const herdr = synthetic({
     spaces: () => [{ id: "sp1", active: true, tabs: [{ id: "t1", name: "Tab 1", active: true }] }],
+    terminals: () => [],
     panes: () => [],
     focused: () => null,
     run: (act, args) => events.push([act, args]),
@@ -418,6 +420,7 @@ async function focusHistoryHarness() {
   const base = synthetic({ h_flex: makeEl });
   const herdr = synthetic({
     spaces: () => [{ id: "space", active: true, tabs }],
+    terminals: () => [],
     panes: () => livePanes,
     focused: () => currentPane ? { pane: currentPane } : null,
     run: (action, args) => {

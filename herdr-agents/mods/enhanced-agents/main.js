@@ -58,7 +58,7 @@ function title(tab, l) {
   const telling = live && live !== prog && !/^[~/]|^[A-Za-z]:\\/.test(live) && !live.includes("@") && live.toLowerCase() !== l?.program?.key;
   return (tab.name === prog || !tab.named) && telling ? live : tab.name;
 }
-const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
+const RANK = { blocked: 5, done: 4, working: 3, in_background: 2, idle: 1 };
 // A sub-agent without a pane isn't in agents(): its raw word, error counting as
 // blocked. It's never done: it reports to its parent, and the parent's done is the news.
 export const kidStatus = (k, listed) => {
@@ -76,16 +76,24 @@ export function computeDockBadge(agentList) {
 
 export function subStats(subs, listed) {
   const total = subs?.length ?? 0;
-  let working = 0, blocked = 0, idle = 0;
+  let working = 0, blocked = 0, background = 0, idle = 0;
   for (const s of subs ?? []) {
     const st = kidStatus(s.t, listed);
     if (st === "working") working++;
     else if (st === "blocked") blocked++;
+    else if (st === "in_background") background++;
     else if (st === "idle") idle++;
   }
-  return { total, working, blocked, idle };
+  return { total, working, blocked, background, idle };
 }
-const STATUS_LABEL = { error: "失敗", working: "執行中", blocked: "待確認", done: "完成", idle: "閒置" };
+// Claude Code keeps reporting `working` after its turn ends while background shells live;
+// only the report's message tells the two apart.
+const ONLY_SHELLS_LEFT = /^\d+ shells? still running$/;
+const withBackground = (item, report) =>
+  item.status === "working" && ONLY_SHELLS_LEFT.test(report?.msg ?? "") ? { ...item, status: "in_background" } : item;
+
+const STATUS_LABEL = { error: "失敗", working: "執行中", in_background: "背景中", blocked: "待確認", done: "完成", idle: "閒置" };
+const STATUS_ICON = { working: "spinner", in_background: "terminal", done: "check" };
 
 function statusBadge(t, status, compact = false) {
   const label = STATUS_LABEL[status];
@@ -93,7 +101,7 @@ function statusBadge(t, status, compact = false) {
   const color = status === "error" ? t.blocked : t[status] ?? t.dim;
   const symbol = status === "blocked" || status === "error"
     ? div().w(12).flex().justify_center().font_bold().child("!")
-    : svg(`mods/workspace-chrome/${status === "working" ? "spinner" : status === "done" ? "check" : "clock"}.svg`)
+    : svg(`mods/workspace-chrome/${STATUS_ICON[status] ?? "clock"}.svg`)
         .size(12).flex_none().text_color(color).when(status === "working", el => el.spin(900));
   return h_flex().flex_none().h(18).gap(4).items_center().justify_center()
     .text_size(11).font_medium().text_color(color)
@@ -108,8 +116,8 @@ const SORTS = [
   { id: "grouped", label: "Grouped by space", icon: "layers" },
 ];
 const sortOf = () => SORTS.find((s) => s.id === shared("agents.sort")) ?? SORTS[0];
-const SECTION = { 4: "Needs you", 3: "Done", 2: "Working", 1: "Idle" };
-const SECTION_STATUS = { 4: "blocked", 3: "done", 2: "working" };
+const SECTION = { 5: "Needs you", 4: "Done", 3: "Working", 2: "Background", 1: "Idle" };
+const SECTION_STATUS = { 5: "blocked", 4: "done", 3: "working" };
 
 function duration(ms) {
   const m = Math.floor(ms / 60000);
@@ -298,7 +306,9 @@ export default class Agents extends View {
     if (props()?.sortMenu) return this.sortMenu(t);
     const collapsed = narrow();
     const sort = sortOf();
-    let list = agents();
+    const all = terminals().map((terminal) => withBackground(terminal, terminal.report));
+    const reports = new Map(all.map((terminal) => [terminal.address, terminal.report]));
+    let list = agents().map((a) => withBackground(a, reports.get(a.address)));
     if (typeof setBadge === "function") {
       const dockBadge = computeDockBadge(list);
       if (dockBadge !== this._lastDockBadge) {
@@ -307,7 +317,6 @@ export default class Agents extends View {
       }
     }
     this.listed = new Map(list.map((a) => [a.address, a.status]));
-    const all = terminals();
     this.migratePins(all);
     const shown = focused()?.agent;
     const now = Date.now();
@@ -365,7 +374,7 @@ export default class Agents extends View {
         .when(hasWorking, (el) => el.bg((t.working ?? "#10b981") + "1a"))
         .when(hasBlocked, (el) => el.bg((t.blocked ?? "#ef4444") + "1a"))
         .cursor_pointer()
-        .tooltip(`${stats.total} subagent${stats.total > 1 ? "s" : ""}: ${stats.working} working, ${stats.blocked} needs you, ${stats.idle} idle`)
+        .tooltip(`${stats.total} subagent${stats.total > 1 ? "s" : ""}: ${stats.working} working, ${stats.blocked} needs you, ${stats.background} in background, ${stats.idle} idle`)
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
         .on_click((_e, cx) => {
           cx.stop_propagation();
@@ -415,6 +424,10 @@ export default class Agents extends View {
               .bottom(2)
               .right(2)
               .child(svg("mods/workspace-chrome/spinner.svg").size(10).flex_none().text_color(t.working).spin(900));
+          }
+          if (a.status === "in_background") {
+            return div().absolute().bottom(2).right(2)
+              .child(svg("mods/workspace-chrome/terminal.svg").size(10).flex_none().text_color(t.dim));
           }
           if (a.status === "blocked") {
             return div()

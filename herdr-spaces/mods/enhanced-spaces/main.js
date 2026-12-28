@@ -89,7 +89,14 @@ export function glyph(status) {
   return status === "blocked" || status === "done" ? "●" : "·";
 }
 
-const STATUS_LABEL = { error: "失敗", working: "執行中", blocked: "待確認", done: "完成", idle: "閒置" };
+// Claude Code keeps reporting `working` after its turn ends while background shells live;
+// only the report's message tells the two apart.
+const ONLY_SHELLS_LEFT = /^\d+ shells? still running$/;
+const withBackground = (item, report) =>
+  item.status === "working" && ONLY_SHELLS_LEFT.test(report?.msg ?? "") ? { ...item, status: "in_background" } : item;
+
+const STATUS_LABEL = { error: "失敗", working: "執行中", in_background: "背景中", blocked: "待確認", done: "完成", idle: "閒置" };
+const STATUS_ICON = { working: "spinner", in_background: "terminal", done: "check" };
 
 function statusBadge(t, status, compact = false) {
   const label = STATUS_LABEL[status];
@@ -97,7 +104,7 @@ function statusBadge(t, status, compact = false) {
   const color = status === "error" ? t.blocked : t[status] ?? t.dim;
   const symbol = status === "blocked" || status === "error"
     ? div().w(12).flex().justify_center().font_bold().child("!")
-    : svg(`mods/workspace-chrome/${status === "working" ? "spinner" : status === "done" ? "check" : "clock"}.svg`)
+    : svg(`mods/workspace-chrome/${STATUS_ICON[status] ?? "clock"}.svg`)
         .size(12).flex_none().text_color(color).when(status === "working", el => el.spin(900));
   return h_flex().flex_none().h(18).gap(4).items_center().justify_center()
     .text_size(11).font_medium().text_color(color)
@@ -798,10 +805,12 @@ export default class Spaces extends View {
   }
 
   workspaceIndex(ps) {
+    const all = terminals().map(term => withBackground(term, term.report));
+    const reports = new Map(all.map(term => [term.address, term.report]));
     const byTab = new Map();
     for (const p of ps) {
       if (!byTab.has(p.tab)) byTab.set(p.tab, []);
-      byTab.get(p.tab).push(p);
+      byTab.get(p.tab).push(withBackground(p, reports.get(p.terminal)));
     }
     const focus = focused();
     const path = JSON.stringify([focus?.space, focus?.tab, focus?.pane]);
@@ -815,7 +824,7 @@ export default class Spaces extends View {
     }
     const attached = new Set(ps.map(p => p.terminal).filter(Boolean));
     const children = new Map();
-    for (const term of terminals()) {
+    for (const term of all) {
       if (!term.parent || term.state !== "live" || attached.has(term.address)) continue;
       if (!children.has(term.parent)) children.set(term.parent, []);
       children.get(term.parent).push(term);
@@ -886,7 +895,7 @@ export default class Spaces extends View {
         .when(Boolean(p.status), row => row.child(statusBadge(t, p.status, true)))
         .child(div().min_w(0).truncate().text_size(12).text_color(active ? t.accent : t.foreground).child(title))))
       .when(w >= 54 && h >= 46 && detail !== title, el => el.child(div().max_w(w - 12).truncate().text_size(10).text_color(t.muted).child(detail)))
-      .when(w < 54 || h < 26, el => el.child(div().size(6).rounded_full().bg(t[p.status] ?? t.accent)));
+      .when(w < 54 || h < 26, el => el.child(div().size(6).rounded_full().bg(t[p.status] ?? (p.status ? t.dim : t.accent))));
   }
 
   mapCard(t, trigger, w, tab, label, members, focus) {
@@ -927,6 +936,15 @@ export default class Spaces extends View {
     }
   }
 
+  // Core sums a Tab up as working when any of its agents says so, background shells included.
+  tabStatus(tab, members, { children }) {
+    if (tab.status !== "working") return tab.status;
+    const statuses = (item, address) => [item.status,
+      ...(children.get(address) ?? []).flatMap(child => statuses(child, child.address))];
+    const all = members.flatMap(p => statuses(p, p.terminal));
+    return !all.includes("working") && all.includes("in_background") ? "in_background" : "working";
+  }
+
   workspaceRows(r, t, index) {
     const { w } = r;
     const spaceKey = `space:${w.id}`;
@@ -965,7 +983,7 @@ export default class Spaces extends View {
         .child(div().flex_1().min_w(0).truncate().child(label))
         .when(tab.zoomed, el => el.child(div().text_size(10).child("Zoom")))
         .when(split, el => el.child(div().text_color(t.dim).text_size(11).child(String(members.length))))
-        .when(!open && Boolean(tab.status), el => el.child(statusBadge(t, tab.status)));
+        .when(!open && Boolean(tab.status), el => el.child(statusBadge(t, this.tabStatus(tab, members, index))));
       rows.push(split ? this.mapCard(t, trigger, w, tab, `${tab.index}  ${label}`, members, index.focus) : trigger);
       if (open) {
         for (const p of members) {

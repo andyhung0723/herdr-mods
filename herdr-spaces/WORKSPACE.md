@@ -16,7 +16,7 @@ python3 herdr-spaces/install_workspace.py --restore "$HOME/.config/herdr-app/.ba
 ## 操作
 
 - Workspace 將單一 Pane 和 Tab 合併為一列，點擊直接聚焦。分割後顯示 Tab 群組和 Pane 清單，優先顯示自訂名稱。滑鼠停留在 Pane 列可看分頁編號、完整 Pane ID 與狀態。
-- Workspace 與 Activity 的 Agent 列使用旋轉圖示（執行中）、驚嘆號（待確認）、勾號（完成）、時鐘（閒置）搭配文字。沒有回報狀態的終端不顯示標籤。
+- Workspace 與 Activity 的 Agent 列使用旋轉圖示（執行中）、灰色終端機圖示（背景中，這一輪已結束，只剩背景 shell 還在跑）、驚嘆號（待確認）、勾號（完成）、時鐘（閒置）搭配文字。沒有回報狀態的終端不顯示標籤。
 - 切換焦點、恢復 Session 或減少 Pane 數量時，已展開的 Space 和 Tab 都會保持展開。只有點箭頭才收合。收合 Space 會保留底下各 Tab 的狀態。重新聚焦時會展開目標路徑，其他項目維持原狀。展開設定以 ID 儲存在本機。
 - 同分頁移到其他可見 Pane 的清單列，停留 120ms 預覽標題列。聚焦後短亮 600ms。縮放中的分頁只預覽分割結構。
 - Activity 保留釘選、優先度、群組與子代理預覽。三種檢視共用同一套 Agent 鍵盤順序。Sessions 沿用原本的歷史對話模組。

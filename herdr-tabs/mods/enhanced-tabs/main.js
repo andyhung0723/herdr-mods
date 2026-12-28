@@ -1,6 +1,6 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { spaces, panes, focused, run, openOverlay, theme, window, layout, settings } from "herdr";
+import { spaces, panes, terminals, focused, run, openOverlay, theme, window, layout, settings } from "herdr";
 
 const MARQUEE_TICK_MS = 33;
 const MARQUEE_SPEED_PX_PER_SEC = 28;
@@ -15,6 +15,24 @@ function find(node, id) {
     if (found) return found;
   }
   return null;
+}
+
+// Claude Code keeps reporting `working` after its turn ends while background shells live;
+// only the report's message tells the two apart.
+const ONLY_SHELLS_LEFT = /^\d+ shells? still running$/;
+
+// Core sums a Tab up as working when any of its agents says so, background shells included.
+function tabStatus(tab, livePanes, all) {
+  if (tab.status !== "working") return tab.status;
+  const attached = new Set(livePanes.map(p => p.terminal));
+  const agentStatuses = (status, address) => {
+    const msg = all.find(term => term.address === address)?.report?.msg ?? "";
+    const own = status === "working" && ONLY_SHELLS_LEFT.test(msg) ? "in_background" : status;
+    const children = all.filter(term => term.parent === address && term.state === "live" && !attached.has(term.address));
+    return [own, ...children.flatMap(child => agentStatuses(child.status, child.address))];
+  };
+  const found = livePanes.filter(p => p.tab === tab.id && p.terminal).flatMap(p => agentStatuses(p.status, p.terminal));
+  return !found.includes("working") && found.includes("in_background") ? "in_background" : "working";
 }
 
 export function computeLightsPadding(root, sidebar, w, zoom = 1) {
@@ -189,6 +207,8 @@ export default class Tabs extends View {
     this.observeFocus(focused()?.pane, livePanes);
     const space = spaces().find(p => p.active);
     const shown = space?.tabs ?? [];
+    // Each read copies the whole list, and the marquee renders every 33ms.
+    const all = shown.some(tab => tab.status === "working") ? terminals() : [];
     const stop = (_e, cx) => cx.stop_propagation();
     const button = (id, label, action) => div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
       .on_mouse_down("left", stop).on_click(action).child(label);
@@ -205,6 +225,7 @@ export default class Tabs extends View {
         .child(label);
     };
     const item = (c, i) => {
+      const status = tabStatus(c, livePanes, all);
       const program = livePanes.find(p => p.tab === c.id && p.program?.agent)?.program ?? livePanes.find(p => p.tab === c.id)?.program;
       const name = /^tb\d+$/.test(c.name) ? program?.name ?? "Terminal" : c.name;
       const tabNum = i + 1;
@@ -223,8 +244,9 @@ export default class Tabs extends View {
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: c.id, space: space.id } } }); })
         .when(Boolean(program?.icon), el => el.child(program.tint ? svg(program.icon).size(14).text_color(t.muted) : image(program.icon).size(14)))
         .child(div().max_w(170).truncate().child(c.zoomed ? `${displayName} Z` : displayName))
-        .when(c.status === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
-        .when(c.status === "blocked" || c.status === "done", el => el.child(div().size(6).rounded(3).bg(t[c.status])))
+        .when(status === "in_background", el => el.child(svg("mods/workspace-chrome/terminal.svg").size(12).flex_none().text_color(t.dim)))
+        .when(status === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
+        .when(status === "blocked" || status === "done", el => el.child(div().size(6).rounded(3).bg(t[status])))
         .when(c.active, el => el.child(div().id(`close-${c.id}`).text_color(t.dim).on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); run("tab.close", { id: c.id }); }).child(svg("mods/pane/close.svg").size(12))));
     };
     const root = layout(), sidebar = find(root, "sidebar"), w = window();
