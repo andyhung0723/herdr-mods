@@ -113,7 +113,7 @@ done
 
 `herdr-toast` 需要手動安裝：把 `herdr-toast/mods/enhanced-toast` 複製到 `~/.config/herdr-app/mods/`，再於 layout 最外層加上 `"toast": "enhanced-toast"`。
 
-> **提示**：安裝完成後，重新啟動 Herdr 桌面應用程式或在命令列執行 `herdr-app do app.reload` 即可生效。
+> **提示**：安裝完成後，重新啟動 Herdr 桌面應用程式或在命令列執行 `herdr-app do app.restart` 即可生效。
 
 ---
 
