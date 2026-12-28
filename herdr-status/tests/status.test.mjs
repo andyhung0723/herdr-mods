@@ -43,6 +43,8 @@ const MOCK_ANTIGRAVITY_SETTINGS = JSON.stringify({
   model: "Gemini 3.8 Flash (Medium)",
 });
 
+const STATUSLINE = "/Users/dev/.cache/team-monitor/claude-statusline-input.json";
+
 async function harness({
   mockSong = MOCK_SONG_ACTIVE,
   focused = null,
@@ -56,7 +58,7 @@ async function harness({
   const renderedElements = [];
 
   const defaultFiles = {
-    "/tmp/claude-statusline-input.json": JSON.stringify(MOCK_CLAUDE_STATUSLINE),
+    [STATUSLINE]: JSON.stringify(MOCK_CLAUDE_STATUSLINE),
     "/Users/dev/.codex/config.toml": MOCK_CODEX_CONFIG,
     "/Users/dev/.gemini/antigravity-cli/settings.json": MOCK_ANTIGRAVITY_SETTINGS,
     ...files,
@@ -588,7 +590,7 @@ test("parseTranscriptTasks parses Claude Code transcript tasks and displays on s
     focused: { pane: "p1", terminal: "t1", cwd: "/Users/dev/Workspace/project-x" },
     panes: [{ pane: "p1", app: "claude-code", focused: true }],
     files: {
-      "/tmp/claude-statusline-input.json": JSON.stringify(customClaudeStatusline),
+      [STATUSLINE]: JSON.stringify(customClaudeStatusline),
       "/tmp/mock-transcript.jsonl": mockTranscript,
     },
   });
@@ -769,7 +771,7 @@ test("getLiveClaudeStatus falls back to claude_subagents.py when transcript exce
     focused: { pane: "p1", terminal: "t1" },
     panes: [{ pane: "p1", app: "claude-code", focused: true }],
     files: {
-      "/tmp/claude-statusline-input.json": JSON.stringify(customClaudeStatusline),
+      [STATUSLINE]: JSON.stringify(customClaudeStatusline),
       // Intentionally omit /tmp/large-transcript.jsonl so readTextFile returns null (simulating >1 MiB)
     },
     claudeSubagents: {
@@ -915,7 +917,7 @@ async function sessionsHarness() {
   view.init({}, cx);
   await view.pollAgentStatus(cx);
   const write = async (...args) => {
-    setFile("/tmp/claude-statusline-input.json", statusline(...args));
+    setFile(STATUSLINE, statusline(...args));
     await view.pollAgentStatus(cx);
   };
   const look = async (terminal) => {

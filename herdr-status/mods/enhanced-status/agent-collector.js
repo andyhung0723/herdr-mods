@@ -5,7 +5,7 @@ let codexCache = { data: null, timestamp: 0 };
 let agyCache = { data: null, timestamp: 0 };
 const CACHE_TTL_MS = 30_000;
 
-const STATUSLINE_PATH = "/tmp/claude-statusline-input.json";
+const STATUSLINE = ".cache/team-monitor/claude-statusline-input.json";
 const CORE_TERMINALS = ".local/state/herdr-core/default/terminals.json";
 const CLAUDE_ACCOUNTS = [".claude-work", ".claude"];
 
@@ -330,7 +330,7 @@ function latestLimit(known, next) {
 // report of each one. Lives on globalThis to survive a mod reload.
 async function rememberStatusline() {
   const seen = (globalThis.enhancedStatusClaude ??= { latest: null, sessions: new Map(), limits: new Map() });
-  const live = await readJson(STATUSLINE_PATH);
+  const live = await readJson(`${home()}/${STATUSLINE}`);
   if (!live) return seen;
   seen.latest = live;
   if (live.session_id) seen.sessions.set(live.session_id, live);
