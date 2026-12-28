@@ -7,7 +7,6 @@
 1. **頂部獨立分類（`Custom Mods & Extensions`）**
    - 將所有擴充 Mod 自動置頂，以醒目色彩標註。
    - 包含：
-     - `Ctrl+B Shift+A` ➔ **Agent Inspector (Context, Rules, MCP)**
      - `Ctrl+B Shift+E` ➔ **Services (Ports, Dev Servers, Docker)**
      - `Ctrl+B Shift+S` ➔ **Spectra (SDD Status & Tasks)**
      - `Ctrl+B Q` ➔ **Agent Quotas (Usage & Limits)**

@@ -19,7 +19,7 @@ const FRIENDLY_LABELS = {
   "mod.open:enhanced-help": "Keybindings Cheat Sheet",
   "mod.open:github-hub": "GitHub Hub (PRs, Actions CI, Issues)",
   "mod.open:loadout": "Loadout (Skills, MCP & Rules Manager)",
-  "mod.open:enhanced-agent-context": "Agent Inspector (Context, Rules, MCP)",
+  "mod.open:team-monitor": "Team Monitor (Flow, Usage, Rules, MCP)",
   "mod.open:services-inspector": "Services (Ports, Dev Servers, Docker)",
   "mod.open:todo-list": "Todo List & Agent Task Dispatcher",
   "mod.open:spectra-status": "Spectra (SDD Status & Tasks)",

@@ -29,6 +29,8 @@ test("enhanced-tabs and tool-dock - mod.json files exist and have valid place", 
   }
 });
 
+const PANEL_IDS = ["files", "changes", "context", "spectra", "services", "todo"];
+
 test("tool-dock - renders fixed icon rail with tooltips and toggles panels without resizing layout", async () => {
   const events = [];
   const store = {};
@@ -36,7 +38,7 @@ test("tool-dock - renders fixed icon rail with tooltips and toggles panels witho
   const layoutDoc = {
     id: "root",
     children: [
-      { id: "panel", hidden: true, children: [{ id: "panel-body", active: "context" }] },
+      { id: "panel", hidden: true, children: [{ id: "panel-body", active: "context", children: PANEL_IDS.map((id) => ({ id })) }] },
       { id: "tool-dock", size: { px: 48 } },
     ],
   };
@@ -139,6 +141,21 @@ test("tool-dock - renders fixed icon rail with tooltips and toggles panels witho
   for (const id of ["api", "db", "schedule"]) {
     assert.equal(findById(rendered, `panel-${id}`), null);
   }
+
+  // A panel missing from the layout has nothing to open, so it gets no button
+  const [panelBody] = layoutDoc.children[0].children;
+  panelBody.children = panelBody.children.filter(({ id }) => id !== "context");
+  rendered = view.render();
+  assert.equal(findById(rendered, "panel-context"), null);
+  assert.equal(findById(rendered, "panel-files")?._tooltip, "Files");
+  store.panels = JSON.stringify({ sp1: "context" });
+  layoutDoc.children[0].hidden = false;
+  const reopened = new ToolDock();
+  reopened.init({}, cx);
+  reopened.space = "another";
+  reopened.render();
+  assert.equal(events.some(([a, args]) => a === "layout.select" && args?.child === "context"), false);
+  layoutDoc.children[0].hidden = true;
 
   // Clicking Todo opens panel
   findById(rendered, "panel-todo")._onClick(null, cx);

@@ -1,5 +1,5 @@
 // Spectra (SDD) Inspector & Status mod for Herdr — read-only.
-// Supports Right-Side Panel mode (like Agent Inspector) and Popup Dialog mode.
+// Supports Right-Side Panel mode and Popup Dialog mode.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import {
@@ -334,7 +334,7 @@ export default class SpectraStatus extends View {
     }
   }
 
-  // --- Right-Side Panel Mode (like Agent Inspector) -----------------------
+  // --- Right-Side Panel Mode ----------------------------------------------
 
   renderPanelHeader(t, isNarrow, isVeryNarrow) {
     const d = this.data;

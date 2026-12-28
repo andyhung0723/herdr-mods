@@ -15,8 +15,6 @@ from typing import Any
 
 MOD_NAME = "enhanced-help"
 HELP_ACTION = f"mod.open:{MOD_NAME}"
-AGENT_INSPECTOR_KEY = "ctrl-b shift-a"
-AGENT_INSPECTOR_ACTION = "mod.open:enhanced-agent-context"
 
 
 class InstallError(RuntimeError):
@@ -80,10 +78,6 @@ def update_keys_json(keys_path: Path, backups_dir: Path, dry_run: bool) -> None:
     global_keys["cmd-/"] = HELP_ACTION
     global_keys["cmd-shift-/"] = HELP_ACTION
 
-    existing = global_keys.get(AGENT_INSPECTOR_KEY)
-    if not existing:
-        global_keys[AGENT_INSPECTOR_KEY] = AGENT_INSPECTOR_ACTION
-
     if dry_run:
         print(f"[dry-run] Add keybindings for {HELP_ACTION} in keys.json")
         return
@@ -135,10 +129,9 @@ def main() -> int:
         print(f"Install failed: {e}", file=sys.stderr)
         return 1
 
-    print("\n✅ Enhanced Help & Agent Inspector shortcut installed successfully!")
+    print("\n✅ Enhanced Help installed successfully!")
     print("\nUsage:")
-    print("  1. Press Ctrl+B H or Ctrl+B ? to view the enhanced cheat sheet with 'Custom Mods & Extensions' at the top")
-    print(f"  2. Press {AGENT_INSPECTOR_KEY} to open Agent Inspector")
+    print("  Press Ctrl+B H or Ctrl+B ? to view the enhanced cheat sheet with 'Custom Mods & Extensions' at the top")
     return 0
 
 

@@ -4,7 +4,7 @@ import test from "node:test";
 import vm from "node:vm";
 
 const MOCK_KEYS = [
-  { keys: "ctrl-b shift-a", action: "mod.open:enhanced-agent-context", section: "global" },
+  { keys: "ctrl-b shift-a", action: "mod.open:team-monitor", section: "global" },
   { keys: "ctrl-b shift-e", action: "mod.open:services-inspector", section: "global" },
   { keys: "ctrl-b shift-s", action: "mod.open:spectra-status", section: "global" },
   { keys: "ctrl-b q", action: "mod.open:agent-quotas", section: "global" },

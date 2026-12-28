@@ -19,7 +19,6 @@
 | Mod 目錄 | 模組名稱 | 觸發方式 / 位置 | 說明 |
 | :--- | :--- | :--- | :--- |
 | [`herdr-quotas`](./herdr-quotas) | `agent-quotas` | 狀態列儀表 / 點擊開啟面板 | 即時監控 **Claude Code** (5h/週/額度)、**OpenAI Codex** (Token/週配額) 與 **Google Antigravity** (Gemini 5h/週模型池) 的剩餘額度。 |
-| [`herdr-agent-context`](./herdr-agent-context) | `enhanced-agent-context` | 右側面板 `Agent` 按鈕 | **Agent Inspector**：即時解析目前焦點 Agent 的 Rules (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`)、Skills、MCP Connectors 與運行環境。 |
 | [`herdr-agents`](./herdr-agents) | `enhanced-agents` | 側邊欄面板 | **Subagent 活躍追蹤**：即時統計每位 Agent 底下子代理人的運作狀態徽章（如 `⚡ 2/3`）。 |
 | [`herdr-loadout`](./herdr-loadout) | `loadout` | `Ctrl+B L` | **Agent Loadout 矩陣**：對接 `agent-loadout` CLI，視覺化切換不同 Agent 帳號的 Skills、Hooks、MCP 與 Plugins 開關。 |
 

@@ -1,6 +1,6 @@
 # Herdr Spectra Status
 
-把 [Spectra](https://github.com/kaochenlong/spectra-app)（SDD / OpenSpec）的專案狀態整合進 Herdr 右側獨立面板（比照 Agent Inspector），不用另外開 Spectra.app 就能即時檢視規格與任務進度。**唯讀**，支援新版 Spectra v3（`.spectra.yaml` / `docs/spectra/`）與舊版 OpenSpec（`openspec/`）。
+把 [Spectra](https://github.com/kaochenlong/spectra-app)（SDD / OpenSpec）的專案狀態整合進 Herdr 右側獨立面板，不用另外開 Spectra.app 就能即時檢視規格與任務進度。**唯讀**，支援新版 Spectra v3（`.spectra.yaml` / `docs/spectra/`）與舊版 OpenSpec（`openspec/`）。
 
 ## 功能
 

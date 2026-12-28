@@ -68,9 +68,10 @@ export default class ToolDock extends View {
     const panel = find(root, "panel");
     const body = find(root, "panel-body");
     const rawPanels = shared("workspace.panels");
-    const enabled = Array.isArray(rawPanels)
+    const available = Array.isArray(rawPanels)
       ? [...new Set([...rawPanels, "context", "spectra", "services", "todo"])]
       : PANELS.map((p) => p.id);
+    const enabled = available.filter((id) => find(body, id));
 
     this.syncPanel(space, panel, body, enabled);
 
