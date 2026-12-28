@@ -262,7 +262,7 @@ test("pure shell rows do not show agent status text", async () => {
 });
 
 test("Workspace, Activity and Sessions publish identical priority order for agent shortcuts", async () => {
-  const h = await workspace("../../herdr-agents/mods/agents/main.js");
+  const h = await workspace("../../herdr-agents/mods/enhanced-agents/main.js");
   for (const id of ["agents", "sessions", "spaces"]) {
     h.click("workspace-view-" + id);
     h.draw();
@@ -342,7 +342,7 @@ test("late response cannot replace the map of another machine", async () => {
 });
 
 test("Activity uses the same four status labels without exposing raw pane IDs in the row", async () => {
-  const h = await workspace("../../herdr-agents/mods/agents/main.js");
+  const h = await workspace("../../herdr-agents/mods/enhanced-agents/main.js");
   h.click("workspace-view-agents");
   for (const [status, label] of Object.entries({ working: "執行中", blocked: "待確認", done: "完成", idle: "閒置" })) {
     h.panes[0].status = status;
@@ -378,7 +378,7 @@ test("Workspace lists live children under single and split panes and peeks by ad
 });
 
 test("Activity and Workspace show Team identity and status, keeping the hc name in the tooltip", async () => {
-  for (const [mod, id] of [[tree, "workspace-child-k"], ["../../herdr-agents/mods/agents/main.js", "sub-k"]]) {
+  for (const [mod, id] of [[tree, "workspace-child-k"], ["../../herdr-agents/mods/enhanced-agents/main.js", "sub-k"]]) {
     const h = await workspace(mod);
     if (mod !== tree) h.click("workspace-view-agents");
     const child = { address: "k", parent: "t0", name: "neon-explore-1234", state: "live",

@@ -69,7 +69,7 @@ test("subStats - reads status override from listed map", () => {
 });
 
 test("agents main.js - contains subStats and badge rendering", () => {
-  const mainPath = path.resolve(import.meta.dirname, "../mods/agents/main.js");
+  const mainPath = path.resolve(import.meta.dirname, "../mods/enhanced-agents/main.js");
   assert.equal(fs.existsSync(mainPath), true, "agents main.js must exist");
   const content = fs.readFileSync(mainPath, "utf-8");
 

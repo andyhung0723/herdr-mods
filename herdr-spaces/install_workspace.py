@@ -18,7 +18,7 @@ REPOSITORY = Path(__file__).resolve().parent.parent
 LAYOUT_PATH = Path("layouts/main-popup.json")
 MOD_SOURCES = {
     "enhanced-spaces": "herdr-spaces/mods/enhanced-spaces/main.js",
-    "enhanced-agents": "herdr-agents/mods/agents/main.js",
+    "enhanced-agents": "herdr-agents/mods/enhanced-agents/main.js",
     "glass-pane": "herdr-chrome/mods/glass-pane/main.js",
     "enhanced-tabs": "herdr-tabs/mods/enhanced-tabs/main.js",
 }

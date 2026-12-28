@@ -20,6 +20,7 @@
 | :--- | :--- | :--- | :--- |
 | [`herdr-quotas`](./herdr-quotas) | `agent-quotas` | 狀態列儀表 / 點擊開啟面板 | 即時監控 **Claude Code** (5h/週/額度)、**OpenAI Codex** (Token/週配額) 與 **Google Antigravity** (Gemini 5h/週模型池) 的剩餘額度。 |
 | [`herdr-agents`](./herdr-agents) | `enhanced-agents` | 側邊欄面板 | **Subagent 活躍追蹤**：即時統計每位 Agent 底下子代理人的運作狀態徽章（如 `⚡ 2/3`）。 |
+| [`herdr-sessions`](./herdr-sessions) | `agent-sessions` | 側邊欄 `Sessions` | 列出目前 Space 的 Claude Code、Codex 與 Antigravity 歷史對話，可切換看全部，點一下就能接續。 |
 | [`herdr-loadout`](./herdr-loadout) | `loadout` | `Ctrl+B L` | **Agent Loadout 矩陣**：對接 `agent-loadout` CLI，視覺化切換不同 Agent 帳號的 Skills、Hooks、MCP 與 Plugins 開關。 |
 
 ---
@@ -51,11 +52,12 @@
 
 | Mod 目錄 | 模組名稱 | 觸發方式 / 位置 | 說明 |
 | :--- | :--- | :--- | :--- |
-| [`herdr-chrome`](./herdr-chrome) | `enhanced-workspace-chrome` | 頂部 Chrome 列 | Liquid Glass 卡片式 sidebar：時鐘與日期、走動的柯基犬，以及 YouTube Music 播放列（播放／暫停）。 |
+| [`herdr-chrome`](./herdr-chrome) | `enhanced-workspace-chrome` / `glass-pane` | 側邊欄頂部 / 終端機標題列 | Liquid Glass 卡片式 sidebar：時鐘與日期，以及 YouTube Music 播放列（播放／暫停）。 |
 | [`herdr-files`](./herdr-files) | `enhanced-files` | 左側檔案樹 | 新增 VS Code 等級右鍵選單（新建檔案/資料夾、重新命名、跨專案剪下／複製／貼上、刪除、複製路徑、在 Path Finder 中開啟）；撞名不會覆蓋，刪除會先進垃圾桶。 |
-| [`herdr-tabs`](./herdr-tabs) | `enhanced-tabs` / `tool-dock` | 頂部分頁列 / 最右側 icon 列 | 分頁列加編號；`tool-dock` 切換 Files、Git、Agent、Spectra、Services、Todo 面板，並記住每個 Space 開啟的面板。 |
+| [`herdr-tabs`](./herdr-tabs) | `enhanced-tabs` / `tool-dock` | 頂部分頁列 / 最右側 icon 列 | 分頁列加編號；`tool-dock` 切換 Files、Git、Spectra、Services、Todo 面板，並記住每個 Space 開啟的面板。 |
 | [`herdr-status`](./herdr-status) | `enhanced-status` | 底部主狀態列 | 整合 AI Agent 統一狀態列（優先展開當前聚焦的 Claude Code / Codex / Antigravity 指標與限額）、輸入法指示，內容過長時自動來回捲動。 |
 | [`herdr-spaces`](./herdr-spaces) | `enhanced-spaces` | Space 切換區 | 增強版 Spaces 切換指示，每個 Space 可自訂圖示（內建 icon、emoji、匯入 SVG/PNG）與顏色。 |
+| [`herdr-toast`](./herdr-toast) | `enhanced-toast` | 通知 | Liquid Glass 樣式的通知，點擊可執行通知附帶的動作。 |
 | [`herdr-wallpaper`](./herdr-wallpaper) | — | 背景與主題 | 安裝 Liquid Glass 主題（`themes/liquid-glass.json`）與靜態桌布。 |
 
 ---
@@ -79,7 +81,7 @@
 
 ## 📦 安裝說明 (Installation)
 
-各 Mod 資料夾內均附帶獨立的安裝腳本 `install.py`，安裝時會自動執行以下流程：
+除了 `herdr-toast`，各 Mod 資料夾都附有獨立的安裝腳本 `install.py`，安裝時會自動執行以下流程：
 1. 執行 `herdr-app check` 驗證 Mod 代碼結構與 GPUIKit 規範。
 2. 自動備份既有的 `keys.json` 與 layout 設定檔至 `~/.config/herdr-app/backups/`。
 3. 若快捷鍵已被佔用會主動提示並中止，保證不覆蓋您原有的按鍵設定。
@@ -108,6 +110,8 @@ for d in herdr-*; do
   fi
 done
 ```
+
+`herdr-toast` 需要手動安裝：把 `herdr-toast/mods/enhanced-toast` 複製到 `~/.config/herdr-app/mods/`，再於 layout 最外層加上 `"toast": "enhanced-toast"`。
 
 > **提示**：安裝完成後，重新啟動 Herdr 桌面應用程式或在命令列執行 `herdr-app do app.reload` 即可生效。
 
