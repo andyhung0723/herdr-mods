@@ -1660,7 +1660,7 @@ export default class EnhancedGit extends View {
               .justify_center()
               .rounded(6)
               .bg(canCommit ? t.accent : t.raised)
-              .text_color(canCommit ? t.background : t.dim)
+              .text_color(canCommit ? t.accent_foreground : t.dim)
               .text_size(11.5)
               .font_semibold()
               .when(canCommit, (el) =>
@@ -2415,7 +2415,7 @@ export default class EnhancedGit extends View {
                         .bg(this.gitMode === "github" ? t.accent : t.raised)
                         .text_size(9)
                         .font_bold()
-                        .text_color(this.gitMode === "github" ? t.background : t.muted)
+                        .text_color(this.gitMode === "github" ? t.accent_foreground : t.muted)
                         .child(String(prCount + issueCount))
                     )
                   )
@@ -2608,7 +2608,7 @@ export default class EnhancedGit extends View {
               .bg(active ? t.accent : t.surface)
               .text_size(9)
               .font_bold()
-              .text_color(active ? t.background : t.muted)
+              .text_color(active ? t.accent_foreground : t.muted)
               .child(String(badge))
           )
         );
@@ -2652,7 +2652,7 @@ export default class EnhancedGit extends View {
               .bg(active ? t.accent : t.surface)
               .text_size(9)
               .font_bold()
-              .text_color(active ? t.background : t.muted)
+              .text_color(active ? t.accent_foreground : t.muted)
               .child(String(badge))
           )
         );

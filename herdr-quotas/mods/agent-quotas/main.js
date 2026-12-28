@@ -765,7 +765,7 @@ export default class AgentQuotas extends View {
                                         .bg(t.accent)
                                         .text_size(9.5)
                                         .font_semibold()
-                                        .text_color(t.background)
+                                        .text_color(t.accent_foreground)
                                         .child("ACTIVE")
                                     )
                                   )
