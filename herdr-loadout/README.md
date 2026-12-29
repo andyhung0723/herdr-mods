@@ -1,6 +1,6 @@
 # Herdr Loadout
 
-[agent-loadout](../../agent-loadout) 的 Herdr 桌面版介面：資源 × 帳號矩陣，點一下就切換某個 skill / hook / MCP / plugin 在某個帳號（`claude`、`claude-work`、`codex`、`codex-work`）的開關。
+[agent-loadout](https://github.com/andyhung0723/agent-loadout) 的 Herdr 桌面版介面：資源 × 帳號矩陣，點一下就切換某個 skill / hook / MCP / plugin 在某個帳號（`claude`、`claude-work`、`codex`、`codex-work`）的開關。
 
 ## 功能
 
@@ -31,9 +31,11 @@
 
 ## 安裝
 
+`--loadout-repo` 是你 clone agent-loadout 的位置：
+
 ```bash
-python3 herdr-loadout/install.py              # 用 loadout 預設的 manifest / state
-python3 herdr-loadout/install.py --dry-run    # 只預覽
+python3 herdr-loadout/install.py --loadout-repo ~/path/to/agent-loadout --dry-run
+python3 herdr-loadout/install.py --loadout-repo ~/path/to/agent-loadout
 
 # 在不動真實設定的沙盒裡試玩
 python3 herdr-loadout/install.py --manifest /path/to/preview/loadout.toml --state /path/to/preview/state.json

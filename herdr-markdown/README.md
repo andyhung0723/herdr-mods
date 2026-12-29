@@ -11,7 +11,8 @@
 ## 包含的模組
 
 * **`mods/markdown-preview/`**：核心預覽模組，支援作為獨立 Pane 或 Dialog / Overlay 運行。
-* **`mods/enhanced-files/`**：基於官方 `files` 擴充的檔案樹模組，直接在檔案瀏覽器中內建 Markdown 預覽。
+
+檔案面板裡的 Markdown 預覽由 [`herdr-files`](../herdr-files) 的 `enhanced-files` 提供。這個安裝程式會把版面的檔案面板指到它，所以 `herdr-files` 也要裝。
 
 ---
 
@@ -71,5 +72,4 @@ node --experimental-vm-modules --test herdr-markdown/tests/*.test.mjs
 執行 Herdr 原生模組檢查：
 ```bash
 herdr-app check herdr-markdown/mods/markdown-preview
-herdr-app check herdr-markdown/mods/enhanced-files
 ```

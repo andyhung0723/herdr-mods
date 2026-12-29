@@ -1,9 +1,5 @@
 Herdr popup terminal
 
-狀態：已備妥安裝資產，尚未安裝到 Herdr。JavaScript 生命週期測試已通過；
-目前執行環境無法連上 Herdr 控制 socket，原生 check 在 macOS 初始化未返回，
-因此尚未驗證原生繪製、焦點與實際快捷鍵。安裝腳本會先執行原生 check，失敗不安裝。
-
 安裝（在一般本機 Terminal 或 Herdr shell 中執行）：
 
   python3 herdr-popup/install.py --clone-from main --layout main-popup

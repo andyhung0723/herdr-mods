@@ -1,155 +1,260 @@
-# Herdr Mods (`herdr-mods`)
+# Herdr Mods
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-macOS-lightgrey.svg)]()
-[![Herdr](https://img.shields.io/badge/Designed%20for-Herdr%20App-purple.svg)]()
 [![Tests](https://github.com/andyhung0723/herdr-mods/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/andyhung0723/herdr-mods/actions/workflows/test.yml?query=branch%3Amain)
 
-為 [Herdr](https://herdr.dev/) 桌面版打造的專業級模組套裝（Monorepo of Custom Mods）。  
-整合了 **AI Agent 治理、Git 與 GitHub Hub、服務與連接埠監控、快速筆記、即時音樂與客製化 UI 增強**，將 Herdr 打造為全方位的 AI 開發作戰駕駛艙（Cockpit）。
+English | [繁體中文](README.zh-TW.md)
 
----
+Herdr Mods adds panels, popups and a new look to the [Herdr](https://herdr.dev/) desktop app on macOS.
 
-## 🌟 模組套件一覽 (Mods Catalog)
+It covers the things you check while coding agents work: how much quota is left, what changed in git, which CI run failed, which port is stuck. Each mod has its own folder and installer, so you can take only the ones you want.
 
-整個儲存庫收錄的原生 Mods 依功能劃分為四大領域：
+> [!NOTE]
+> The documents inside each mod's folder, some installer messages and parts of the interface are in Traditional Chinese.
 
-### 🤖 1. AI Agent 治理與監控 (Agentic Workflow)
+## What each mod does
 
-| Mod 目錄 | 模組名稱 | 觸發方式 / 位置 | 說明 |
-| :--- | :--- | :--- | :--- |
-| [`herdr-quotas`](./herdr-quotas) | `agent-quotas` | 狀態列儀表 / 點擊開啟面板 | 即時監控 **Claude Code** (5h/週/額度)、**OpenAI Codex** (Token/週配額) 與 **Google Antigravity** (Gemini 5h/週模型池) 的剩餘額度。 |
-| [`herdr-agents`](./herdr-agents) | `enhanced-agents` | 側邊欄面板 | **Subagent 活躍追蹤**：即時統計每位 Agent 底下子代理人的運作狀態徽章（如 `⚡ 2/3`）。 |
-| [`herdr-sessions`](./herdr-sessions) | `agent-sessions` | 側邊欄 `Sessions` | 列出目前 Space 的 Claude Code、Codex 與 Antigravity 歷史對話，可切換看全部，點一下就能接續。 |
-| [`herdr-loadout`](./herdr-loadout) | `loadout` | `Ctrl+B L` | **Agent Loadout 矩陣**：對接 `agent-loadout` CLI，視覺化切換不同 Agent 帳號的 Skills、Hooks、MCP 與 Plugins 開關。 |
+### Agents
 
----
+| Mod                                        | What you get                                                                                                                              | Where                    |
+| ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- | ------------------------ |
+| [`herdr-quotas`](herdr-quotas/README.md)   | Quota left in Claude Code, Codex and Antigravity                                                                                          | Sidebar card, `Ctrl+B Q` |
+| [`herdr-status`](herdr-status/README.md)   | Status bar with the focused agent's model, context and quota, and the current input method                                                | Bottom bar               |
+| [`herdr-agents`](herdr-agents/README.md)   | How many subagents of each agent are working or need you                                                                                  | Sidebar                  |
+| [`herdr-sessions`](herdr-sessions)         | Past Claude Code, Codex and Antigravity conversations. Click one to resume it                                                             | Sidebar                  |
+| [`herdr-loadout`](herdr-loadout/README.md) | Turn skills, hooks, MCP servers and plugins on or off per account, through [Agent Loadout](https://github.com/andyhung0723/agent-loadout) | `Ctrl+B L`               |
 
-### 🛠️ 2. 開發者工具與版本控制 (Developer Tools & Git)
+### Code and services
 
-| Mod 目錄 | 模組名稱 | 觸發方式 / 位置 | 說明 |
-| :--- | :--- | :--- | :--- |
-| [`herdr-git`](./herdr-git) | `enhanced-git` | `Ctrl+B G` / 右側 `Git` | 互動式 **Git Graph**、分支切換、暫存/未暫存差異對照、一鍵 Commit & Sync，支援巢狀與父子 Repo 自動解析。 |
-| [`herdr-github`](./herdr-github) | `github-hub` | Git 面板切換 `GitHub` | **GitHub Hub**：整合 Pull Requests、Actions CI 與 Issues，支援檢視 CI 失敗紀錄與 PR Diff，一鍵指派 Agent 除錯。 |
-| [`herdr-services`](./herdr-services) | `services-inspector` | `Ctrl+B Shift+E` / 右側 `Services` | 掃描本機 Listening Ports、Dev Servers 與 Docker 容器，支援一鍵釋放卡死的 Port 與容器重啟。 |
-| [`herdr-spectra`](./herdr-spectra) | `spectra-status` | 右側 `Spectra` 按鈕 | **Spectra SDD 面板**：整合規格驅動開發（SDD / OpenSpec），即時檢視規格檔案與任務 Checklist 進度。 |
+| Mod                                          | What you get                                                                                         | Where                         |
+| -------------------------------------------- | ---------------------------------------------------------------------------------------------------- | ----------------------------- |
+| [`herdr-git`](herdr-git)                     | Git graph, branches, stashes, staged and unstaged diffs, commit and sync                             | Right panel, `Ctrl+B G`       |
+| [`herdr-github`](herdr-github)               | Pull requests, Actions and issues. Prepares a prompt for an agent to review a PR or fix a failed run | `Ctrl+B Shift+G`              |
+| [`herdr-services`](herdr-services/README.md) | Listening ports, dev servers and Docker containers. Free a stuck port or restart a container         | Right panel, `Ctrl+B Shift+E` |
+| [`herdr-spectra`](herdr-spectra/README.md)   | Specs and task progress of a Spectra or OpenSpec project, read-only                                  | Right panel, `Ctrl+B Shift+S` |
 
----
+### Notes and popups
 
-### 📝 3. 生產力浮層與輔助 (Productivity & Overlays)
+| Mod                                          | What you get                                                          | Where                   |
+| -------------------------------------------- | --------------------------------------------------------------------- | ----------------------- |
+| [`herdr-todo`](herdr-todo)                   | Todo list. Send a task to a running agent, or open a new tab for it   | Right panel, `Ctrl+B O` |
+| [`herdr-scratchpad`](herdr-scratchpad)       | Notes in several tabs, saved as you type                              | `Ctrl+B S`              |
+| [`herdr-markdown`](herdr-markdown/README.md) | Markdown preview with a file tree                                     | `Ctrl+B M`              |
+| [`herdr-popup`](herdr-popup/README.txt)      | A terminal that pops up over the window and keeps running when hidden | `Ctrl+B T`              |
+| [`herdr-help`](herdr-help/README.md)         | Shortcut list with these mods at the top                              | `Ctrl+B H`, `Cmd+/`     |
 
-| Mod 目錄 | 模組名稱 | 觸發方式 / 位置 | 說明 |
-| :--- | :--- | :--- | :--- |
-| [`herdr-scratchpad`](./herdr-scratchpad) | `scratchpad` | `Ctrl+B S` | 多分頁臨時筆記本，支援毫秒級同步持久化、一鍵複製全部內容。 |
-| [`herdr-markdown`](./herdr-markdown) | `markdown-preview` | `Ctrl+B M` | 原生雙欄 Markdown 即時預覽（左側檔案樹 + 右側渲染），支援文件相對導航與超連結。 |
-| [`herdr-popup`](./herdr-popup) | `popup-terminal` | `Ctrl+B T` | 零高度 Controller 的全域彈出終端機，隨時呼叫與收起。 |
-| [`herdr-help`](./herdr-help) | `enhanced-help` | `Ctrl+B H` / `⌘/` | 將自訂 Mods 獨立歸類至頂部專屬區塊的增強型快捷鍵速查說明表。 |
-| [`herdr-todo`](./herdr-todo) | `todo-list` | `Ctrl+B O` / 右側 `Todo` | 待辦清單，可一鍵把任務派給現有 Agent 或開新分頁執行 CLI。 |
+### Look and navigation
 
----
+| Mod                                         | What you get                                                                           | Where               |
+| ------------------------------------------- | -------------------------------------------------------------------------------------- | ------------------- |
+| [`herdr-tabs`](herdr-tabs)                  | Numbered tabs, and a column of icons that switches the right panel                     | Tab bar, right edge |
+| [`herdr-files`](herdr-files)                | File tree with new, rename, cut, copy, paste and delete. Deleted files go to the Trash | Right panel         |
+| [`herdr-spaces`](herdr-spaces/WORKSPACE.md) | Space list with your own icons and colors                                              | Sidebar             |
+| [`herdr-chrome`](herdr-chrome)              | Clock, date and a YouTube Music bar                                                    | Sidebar             |
+| [`herdr-toast`](herdr-toast)                | Notifications you can click                                                            | Notifications       |
+| [`herdr-wallpaper`](herdr-wallpaper)        | The Liquid Glass theme and wallpaper                                                   | Background          |
 
-### 🎨 4. 介面美化與視窗增強 (UI & Aesthetics)
+To follow the stages, usage and cost of a [Team](https://github.com/andyhung0723/team) task, see [Team Monitor](https://github.com/andyhung0723/team/tree/main/integrations/team-monitor) in that repo.
 
-| Mod 目錄 | 模組名稱 | 觸發方式 / 位置 | 說明 |
-| :--- | :--- | :--- | :--- |
-| [`herdr-chrome`](./herdr-chrome) | `enhanced-workspace-chrome` / `glass-pane` | 側邊欄頂部 / 終端機標題列 | Liquid Glass 卡片式 sidebar：時鐘與日期，以及 YouTube Music 播放列（播放／暫停）。 |
-| [`herdr-files`](./herdr-files) | `enhanced-files` | 左側檔案樹 | 新增 VS Code 等級右鍵選單（新建檔案/資料夾、重新命名、跨專案剪下／複製／貼上、刪除、複製路徑、在 Path Finder 中開啟）；撞名不會覆蓋，刪除會先進垃圾桶。 |
-| [`herdr-tabs`](./herdr-tabs) | `enhanced-tabs` / `tool-dock` | 頂部分頁列 / 最右側 icon 列 | 分頁列加編號；`tool-dock` 切換 Files、Git、Spectra、Services、Todo 面板，並記住每個 Space 開啟的面板。 |
-| [`herdr-status`](./herdr-status) | `enhanced-status` | 底部主狀態列 | 整合 AI Agent 統一狀態列（優先展開當前聚焦的 Claude Code / Codex / Antigravity 指標與限額）、輸入法指示，內容過長時自動來回捲動。 |
-| [`herdr-spaces`](./herdr-spaces) | `enhanced-spaces` | Space 切換區 | 增強版 Spaces 切換指示，每個 Space 可自訂圖示（內建 icon、emoji、匯入 SVG/PNG）與顏色。 |
-| [`herdr-toast`](./herdr-toast) | `enhanced-toast` | 通知 | Liquid Glass 樣式的通知，點擊可執行通知附帶的動作。 |
-| [`herdr-wallpaper`](./herdr-wallpaper) | — | 背景與主題 | 安裝 Liquid Glass 主題（`themes/liquid-glass.json`）與靜態桌布。 |
+## Requirements
 
----
+- macOS
+- The Herdr desktop app, with `herdr-app` and `hc` in `PATH`. These instructions were checked against the files of Herdr 0.1.21
+- Python 3.10 or newer as `python3`
 
-## ⌨️ 預設快捷鍵速查 (Default Keybindings)
+Some mods need more:
 
-安裝各 Mod 後，Herdr 會自動寫入 `~/.config/herdr-app/keys.json`：
+| Mod                            | Also needs                                                                                            |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------- |
+| `herdr-github`                 | [GitHub CLI](https://cli.github.com/), signed in. The GitHub tab in `herdr-git` uses it too           |
+| `herdr-loadout`                | A clone of [Agent Loadout](https://github.com/andyhung0723/agent-loadout) and Node 24 or newer        |
+| `herdr-spectra`                | The [Spectra](https://github.com/kaochenlong/spectra-app) app or its `spectra` command                |
+| `herdr-services`               | Docker or OrbStack, only for the container list                                                       |
+| `herdr-status`                 | Xcode Command Line Tools, only for the input method badge                                             |
+| `herdr-quotas`, `herdr-status` | The CLIs you want to see: `claude`, `codex` or `agy`                                                  |
+| `herdr-chrome`                 | YouTube Music open in Microsoft Edge or Google Chrome. macOS may ask to let Herdr control the browser |
+| `herdr-files`                  | [Path Finder](https://cocoatech.io/), only for "Reveal in Path Finder"                                |
 
-| 快捷鍵 | 動作 | 對應 Mod |
-| :--- | :--- | :--- |
-| `Ctrl+B G` | 開啟全螢幕 Git Graph 與版本管理 | `enhanced-git` |
-| `Ctrl+B S` | 開啟多分頁暫存筆記本 (Scratchpad) | `scratchpad` |
-| `Ctrl+B M` | 開啟雙欄 Markdown 原生預覽視窗 | `markdown-preview` |
-| `Ctrl+B T` | 開啟 / 收起浮層終端機 (Popup Terminal) | `popup-terminal` |
-| `Ctrl+B L` | 開啟 Agent Loadout 資源帳號矩陣 | `loadout` |
-| `Ctrl+B Shift+E` | 開啟本機服務與容器檢視面板 (Services) | `services-inspector` |
-| `Ctrl+B H` / `⌘/` | 開啟增強版快捷鍵速查說明彈窗 | `enhanced-help` |
-| `Ctrl+B O` | 開啟待辦清單 | `todo-list` |
+## Install
 
----
+The installers edit Herdr's layouts and shortcuts, and [not all of them make a backup](#what-an-installer-changes). If you have changed yours, copy `~/.config/herdr-app/layouts` and `~/.config/herdr-app/keys.json` somewhere first.
 
-## 📦 安裝說明 (Installation)
-
-除了 `herdr-toast`，各 Mod 資料夾都附有獨立的安裝腳本 `install.py`，安裝時會自動執行以下流程：
-1. 執行 `herdr-app check` 驗證 Mod 代碼結構與 GPUIKit 規範。
-2. 自動備份既有的 `keys.json` 與 layout 設定檔至 `~/.config/herdr-app/backups/`。
-3. 若快捷鍵已被佔用會主動提示並中止，保證不覆蓋您原有的按鍵設定。
-4. 將模組複製至 `~/.config/herdr-app/mods/<mod-name>`。
-
-### 安裝特定 Mod
-例如安裝 `agent-quotas` 額度監控或 `enhanced-git`：
+### 1. Make a layout for the mods
 
 ```bash
-# 預覽安裝計畫（Dry-run，不寫入任何檔案）
-python3 herdr-quotas/install.py --dry-run
+git clone https://github.com/andyhung0723/herdr-mods.git
+cd herdr-mods
+python3 herdr-popup/install.py --clone-from main --layout main-popup
+```
 
-# 正式安裝
-python3 herdr-quotas/install.py
+This installs the popup terminal, copies Herdr's `main` layout to a new one called `main-popup`, and switches to it. Your `main` layout stays as it was.
+
+Don't skip this step or pick another name: the other installers look for `main-popup`. Without it, some stop with an error, and others say they succeeded but nothing shows up in Herdr.
+
+### 2. Install the mods you want
+
+See what one would do, then install it:
+
+```bash
+python3 herdr-git/install.py --dry-run
 python3 herdr-git/install.py
 ```
 
-### 批次安裝全部 Mods
-若要一次安裝所有功能：
+`--dry-run` writes nothing, except in `herdr-spaces`, which ignores it and installs.
+
+To install all of them, except the two below. `herdr-help` goes last, because `herdr-markdown` also sets `Ctrl+B H`:
 
 ```bash
-for d in herdr-*; do
-  if [ -f "$d/install.py" ]; then
-    echo "Installing $d..."
-    python3 "$d/install.py"
-  fi
+for mod in herdr-*/; do
+  case "$mod" in herdr-popup/ | herdr-loadout/ | herdr-toast/ | herdr-help/) continue ;; esac
+  python3 "${mod}install.py"
 done
+python3 herdr-help/install.py
 ```
 
-`herdr-toast` 需要手動安裝：把 `herdr-toast/mods/enhanced-toast` 複製到 `~/.config/herdr-app/mods/`，再於 layout 最外層加上 `"toast": "enhanced-toast"`。
-
-> **提示**：安裝完成後，重新啟動 Herdr 桌面應用程式或在命令列執行 `herdr-app do app.restart` 即可生效。
-
----
-
-## 🧪 測試套件 (Testing)
-
-每個 Mod 均包含針對 GPUIKit 元件、生命週期與狀態機的完整單元測試。
+`herdr-loadout` needs to know where you cloned Agent Loadout:
 
 ```bash
-# 測試特定 Mod
-cd herdr-git && node --experimental-vm-modules --test tests/git.test.mjs
+python3 herdr-loadout/install.py --loadout-repo ~/path/to/agent-loadout
+```
 
-# 執行所有模組的單元測試（Node 24、Python 3.10 以上），有任何一個失敗就會回傳非 0
+`herdr-toast` has no installer. Copy it, then add `"toast": "enhanced-toast"` at the top level of `~/.config/herdr-app/layouts/main-popup.json`:
+
+```bash
+cp -R herdr-toast/mods/enhanced-toast ~/.config/herdr-app/mods/
+```
+
+### 3. Restart Herdr
+
+```bash
+herdr-app do app.restart
+```
+
+### What an installer changes
+
+- **Checks first:** it runs `herdr-app check` on the mod, and stops if the check fails.
+- **Copies the mod** to `~/.config/herdr-app/mods/`, replacing an older copy, including any edits you made there.
+- **Adds it to the `main-popup` layout,** and sets its shortcut in `keys.json`.
+- **Keeps a copy of most files it changes** in `backups/` or `.backups/` under `~/.config/herdr-app`. `herdr-spaces` keeps none, and `herdr-status` does not copy the layout.
+- **Two mods go further.** `herdr-tabs` also overwrites Herdr's own `tabs` mod, which Herdr puts back at its next start. `herdr-status` adds a background program that starts when you log in and watches the input method.
+
+## Shortcuts
+
+Press `Ctrl+B`, let go, then press the next key.
+
+| Shortcut                                       | Opens            | If you already use that shortcut |
+| ---------------------------------------------- | ---------------- | -------------------------------- |
+| `Ctrl+B Q`                                     | Quotas           | Replaced                         |
+| `Ctrl+B L`                                     | Loadout          | Stops. Pick another with `--key` |
+| `Ctrl+B G`                                     | Git              | Replaced                         |
+| `Ctrl+B Shift+G`                               | GitHub           | Stops                            |
+| `Ctrl+B Shift+E`                               | Services         | Stops                            |
+| `Ctrl+B Shift+S`                               | Spectra          | Stops                            |
+| `Ctrl+B O`                                     | Todo             | Stops                            |
+| `Ctrl+B S`                                     | Scratchpad       | Replaced                         |
+| `Ctrl+B M`                                     | Markdown preview | Replaced                         |
+| `Ctrl+B T`                                     | Popup terminal   | Stops                            |
+| `Ctrl+B H`, `Ctrl+B ?`, `Cmd+/`, `Cmd+Shift+/` | Shortcut list    | Replaced                         |
+
+"Replaced" means the installer takes the shortcut without asking. To get yours back, edit `~/.config/herdr-app/keys.json`, or restore the copy the installer made.
+
+## Update and uninstall
+
+### Update
+
+Run the installer again for each mod you use:
+
+```bash
+git pull
+python3 herdr-git/install.py
+herdr-app do app.restart
+```
+
+`herdr-popup` refuses to replace a different version of itself. Delete the old one first:
+
+```bash
+rm -r ~/.config/herdr-app/mods/popup-terminal
+python3 herdr-popup/install.py --layout main-popup
+```
+
+### Uninstall
+
+There is no command that removes everything. In the folder you cloned:
+
+1. Go back to Herdr's own layout:
+
+   ```bash
+   herdr-app do layout.switch --name main
+   ```
+
+2. If you installed `herdr-status`, stop its background program:
+
+   ```bash
+   launchctl bootout gui/$(id -u)/com.herdr.ime-watcher
+   rm ~/Library/LaunchAgents/com.herdr.ime-watcher.plist
+   ```
+
+3. In `~/.config/herdr-app/keys.json`, remove the [shortcuts](#shortcuts) the mods added.
+4. Delete the mods and their layout, then restart:
+
+   ```bash
+   for mod in herdr-*/mods/*/; do
+     installed=~/.config/herdr-app/mods/$(basename "$mod")
+     if [ -d "$installed" ]; then rm -r "$installed"; fi
+   done
+   rm ~/.config/herdr-app/layouts/main-popup.json
+   herdr-app do app.restart
+   ```
+
+Your todos (`todos.json`) and notes (`data/scratchpad/`) stay in `~/.config/herdr-app`, and so do the theme, the wallpaper and the backups.
+
+To take a single block off the screen, use `python3 herdr-sessions/install.py --uninstall` or `python3 herdr-quotas/install.py --remove-widget`. The other mods have no such option.
+
+## Permissions and data
+
+- **Mods run as you.** They can read your files and start programs, like anything else you run. Read a mod before you install it.
+- **`herdr-quotas` uses your Claude Code login.** It reads the token from the macOS Keychain and asks `api.anthropic.com` for your usage. The token is not stored anywhere else. For Codex it reads files in `~/.codex` and runs `codex app-server`, and for Antigravity it runs `agy`. `herdr-status` reads Codex and Antigravity the same way.
+- **`herdr-git` and `herdr-github` use your own access.** They run `git` and `gh` with the accounts you are signed in to.
+- **Some buttons act on real things.** You can stop a process or a container, push commits, and delete files.
+- **Text can go straight to an agent.** `herdr-todo`, `herdr-git` and `herdr-github` type a prompt into an agent's terminal and press Enter. Pull requests and CI logs contain text from other people. The mods mark it as untrusted, but an agent could still follow it.
+- **Notes and todos are plain text** on your machine. Don't keep passwords in them.
+
+## Known limits
+
+- **Three mods may not show up.** The `main` layout in Herdr 0.1.21 has no place for `herdr-status`, for `herdr-agents`, or for the terminal title bar in `herdr-chrome`. Their installers still say they succeeded.
+- **Most installers only know the layout name `main-popup`.** `herdr-git`, `herdr-markdown`, `herdr-quotas`, `herdr-services`, `herdr-spectra`, `herdr-todo`, `herdr-sessions` and `herdr-popup` accept `--layout`.
+- **Quotas and the status bar know two Claude Code accounts,** `~/.claude` and `~/.claude-work`, and one Codex account, `~/.codex`. `herdr-sessions` finds every folder that starts with `~/.claude` or `~/.codex`.
+- **Quota numbers can stop working** when Claude Code, Codex or Antigravity change how they report usage.
+
+## Layout
+
+| Path                      | Contents                                                                                                                                                                                               |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `herdr-*/mods/<name>/`    | The mod: `mod.json`, `main.js`, helpers and icons                                                                                                                                                      |
+| `herdr-*/install.py`      | Its installer                                                                                                                                                                                          |
+| `herdr-*/tests/`          | Its tests                                                                                                                                                                                              |
+| `icons/`, `programs.json` | Icons for the agents, and which program gets which. No installer copies them: put the icons in `~/.config/herdr-app/custom-icons/` and add the entries to `~/.config/herdr-app/programs.json` yourself |
+| `themes/`                 | The Liquid Glass theme                                                                                                                                                                                 |
+| `tests/`                  | Checks that both READMEs match each other and the mods                                                                                                                                                 |
+
+## Development
+
+You need Node 24 and Python 3.10 or newer. Run every test:
+
+```bash
 ./run-tests.sh
 ```
 
----
+Test one mod, and let Herdr load it once:
 
-## 🏗️ 模組架構 (Architecture)
-
-```text
-herdr-mods/
-├── herdr-<mod-name>/
-│   ├── mods/<mod-name>/       # Mod 實際程式碼（將安裝至 ~/.config/herdr-app/mods/）
-│   │   ├── mod.json           # Herdr Mod 宣告檔（place, role, version）
-│   │   ├── main.js            # GPUIKit 介面元件與邏輯
-│   │   ├── gpui-kit.d.ts      # TypeScript 宣告（Herdr 自動產生，不進版控）
-│   │   └── *.svg              # 模組圖示與資產
-│   ├── install.py             # 安全安裝器（相依檢查、衝突預防、自動備份）
-│   └── tests/                 # 單元測試套件
-├── icons/                     # 供 Herdr 顯示用的高解析向量圖示
-├── programs.json              # Herdr Agent 終端圖示關聯配置
-└── LICENSE                    # MIT 授權條款
+```bash
+node --experimental-vm-modules --test herdr-git/tests/git.test.mjs
+herdr-app check herdr-git/mods/enhanced-git
 ```
 
----
+The tests replace Herdr and macOS tools with stand-ins, so they don't touch your setup. GitHub Actions runs them on Linux on every push to `main` and every PR.
 
-## 📄 授權條款 (License)
+`README.md` and `README.zh-TW.md` have the same content. Change both together.
 
-本專案採用 [MIT License](LICENSE) 授權。
+## License
+
+[MIT](LICENSE)
