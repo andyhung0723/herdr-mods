@@ -37,6 +37,8 @@ python3 herdr-quotas/install.py
 python3 herdr-quotas/install.py --dry-run
 ```
 
+不想要側邊欄的卡片，安裝時加 `--without-widget`；已經裝了，用 `--remove-widget` 拿掉。
+
 ---
 
 ## 測試與驗證

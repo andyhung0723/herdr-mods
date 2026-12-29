@@ -76,42 +76,46 @@ Some mods need more:
 
 ## Install
 
-The installers edit Herdr's layouts and shortcuts, and [not all of them make a backup](#what-an-installer-changes). If you have changed yours, copy `~/.config/herdr-app/layouts` and `~/.config/herdr-app/keys.json` somewhere first.
+The installers edit Herdr's layouts and shortcuts, and [three of them don't back up everything](#what-an-installer-changes). If you have changed yours, copy `~/.config/herdr-app/layouts` and `~/.config/herdr-app/keys.json` somewhere first.
 
-### 1. Make a layout for the mods
+### 1. Get the mods
 
 ```bash
 git clone https://github.com/andyhung0723/herdr-mods.git
 cd herdr-mods
-python3 herdr-popup/install.py --clone-from main --layout main-popup
 ```
 
-This installs the popup terminal, copies Herdr's `main` layout to a new one called `main-popup`, and switches to it. Your `main` layout stays as it was.
+Keep this folder. You need all of it to install, update or undo a mod.
 
-Don't skip this step or pick another name: the other installers look for `main-popup`. Without it, some stop with an error, and others say they succeeded but nothing shows up in Herdr.
+### 2. Install the ones you want
 
-### 2. Install the mods you want
-
-See what one would do, then install it:
+Open Herdr, see what an installer would do, then install:
 
 ```bash
 python3 herdr-git/install.py --dry-run
 python3 herdr-git/install.py
 ```
 
-`--dry-run` writes nothing, except in `herdr-spaces`, which ignores it and installs.
+Herdr resets its own layouts every time it starts, so the mods need a layout of yours. If you're using your own layout, the installer adds the mod there. If not, it uses the one called `main-popup`. If that doesn't exist either, it copies `main` to `main-popup` and switches to it. Your `main` layout stays as it was. To use another layout, add `--layout` and its name. Mods that only open with a shortcut leave the layouts alone.
 
-To install all of them, except the two below. `herdr-help` goes last, because `herdr-markdown` also sets `Ctrl+B H`:
+`herdr-agents`, `herdr-chrome`, `herdr-sessions`, `herdr-spaces`, `herdr-status`, `herdr-tabs` and `herdr-wallpaper` don't do that yet. They look for a layout called `main-popup`. If you don't have it, make it before you install one of them:
 
 ```bash
-for mod in herdr-*/; do
-  case "$mod" in herdr-popup/ | herdr-loadout/ | herdr-toast/ | herdr-help/) continue ;; esac
-  python3 "${mod}install.py"
-done
-python3 herdr-help/install.py
+herdr-app do layout.clone --name main --as main-popup
 ```
 
-`herdr-loadout` needs to know where you cloned Agent Loadout:
+`--dry-run` writes nothing, except in `herdr-spaces`, which ignores it and installs.
+
+To install everything except `herdr-loadout` and `herdr-toast`, make sure Herdr shows `main-popup` or one of its own layouts. Otherwise some mods go to the layout you're using, and others to `main-popup`.
+
+```bash
+python3 herdr-popup/install.py && for mod in herdr-*/; do
+  case "$mod" in herdr-popup/ | herdr-loadout/ | herdr-toast/) continue ;; esac
+  python3 "${mod}install.py"
+done
+```
+
+`herdr-loadout` finds your copy of Agent Loadout through the `loadout` command. If it can't, tell it where you cloned it:
 
 ```bash
 python3 herdr-loadout/install.py --loadout-repo ~/path/to/agent-loadout
@@ -133,31 +137,35 @@ herdr-app do app.restart
 
 - **Checks first:** it runs `herdr-app check` on the mod, and stops if the check fails.
 - **Copies the mod** to `~/.config/herdr-app/mods/`, replacing an older copy, including any edits you made there.
-- **Adds it to the `main-popup` layout,** and sets its shortcut in `keys.json`.
-- **Keeps a copy of most files it changes** in `backups/` or `.backups/` under `~/.config/herdr-app`. `herdr-spaces` keeps none, and `herdr-status` does not copy the layout.
-- **Two mods go further.** `herdr-tabs` also overwrites Herdr's own `tabs` mod, which Herdr puts back at its next start. `herdr-status` adds a background program that starts when you log in and watches the input method.
+- **Adds it to your layout,** and sets its shortcut in `keys.json`. If you later remove either one yourself, installing again doesn't bring it back.
+- **Changes everything or nothing.** If something is in the way or a write fails, your files stay as they were. Only a `main-popup` it just made stays, as a plain copy of `main`.
+- **Keeps a copy** of what it changes in `~/.config/herdr-app/backups/`, and prints the command that [undoes the install](#undo-an-install).
+
+The seven mods that need `main-popup` don't all work like this yet. Some copy files before they check anything, and installing one again can change its look back. They keep their copies in `backups/` or `.backups/`, but `herdr-spaces` keeps none, `herdr-status` leaves out the layout, and `herdr-wallpaper` leaves out the wallpaper and theme it replaces.
+
+Two mods go further. `herdr-tabs` also overwrites Herdr's own `tabs` mod, which Herdr puts back at its next start. `herdr-status` adds a background program that starts when you log in and watches the input method.
 
 ## Shortcuts
 
 Press `Ctrl+B`, let go, then press the next key.
 
-| Shortcut                                       | Opens            | If you already use that shortcut |
-| ---------------------------------------------- | ---------------- | -------------------------------- |
-| `Ctrl+B Q`                                     | Quotas           | Replaced                         |
-| `Ctrl+B L`                                     | Loadout          | Stops. Pick another with `--key` |
-| `Ctrl+B G`                                     | Git              | Replaced                         |
-| `Ctrl+B Shift+G`                               | GitHub           | Stops                            |
-| `Ctrl+B Shift+E`                               | Services         | Stops                            |
-| `Ctrl+B Shift+S`                               | Spectra          | Stops                            |
-| `Ctrl+B O`                                     | Todo             | Stops                            |
-| `Ctrl+B S`                                     | Scratchpad       | Replaced                         |
-| `Ctrl+B M`                                     | Markdown preview | Replaced                         |
-| `Ctrl+B T`                                     | Popup terminal   | Stops                            |
-| `Ctrl+B H`, `Ctrl+B ?`, `Cmd+/`, `Cmd+Shift+/` | Shortcut list    | Replaced                         |
+| Shortcut                                       | Opens            |
+| ---------------------------------------------- | ---------------- |
+| `Ctrl+B Q`                                     | Quotas           |
+| `Ctrl+B L`                                     | Loadout          |
+| `Ctrl+B G`                                     | Git              |
+| `Ctrl+B Shift+G`                               | GitHub           |
+| `Ctrl+B Shift+E`                               | Services         |
+| `Ctrl+B Shift+S`                               | Spectra          |
+| `Ctrl+B O`                                     | Todo             |
+| `Ctrl+B S`                                     | Scratchpad       |
+| `Ctrl+B M`                                     | Markdown preview |
+| `Ctrl+B T`                                     | Popup terminal   |
+| `Ctrl+B H`, `Ctrl+B ?`, `Cmd+/`, `Cmd+Shift+/` | Shortcut list    |
 
-"Replaced" means the installer takes the shortcut without asking. To get yours back, edit `~/.config/herdr-app/keys.json`, or restore the copy the installer made.
+If you already use one of these for something else, the installer stops and changes nothing. Pick your own with `--key "ctrl-b j"`, or leave it out with `--no-key`. The only thing that gets replaced is Herdr's own shortcut list, by `herdr-help`.
 
-## Update and uninstall
+## Update, undo and uninstall
 
 ### Update
 
@@ -169,16 +177,21 @@ python3 herdr-git/install.py
 herdr-app do app.restart
 ```
 
-`herdr-popup` refuses to replace a different version of itself. Delete the old one first:
+### Undo an install
+
+Each installer prints a command that puts back the files as they were before, like this one:
 
 ```bash
-rm -r ~/.config/herdr-app/mods/popup-terminal
-python3 herdr-popup/install.py --layout main-popup
+python3 herdr-git/install.py --restore ~/.config/herdr-app/backups/enhanced-git-20261229-101500-000000
 ```
+
+It stops if you changed one of those files since then, or if another layout still uses the mod. To go back several installs, start with the newest. A `main-popup` that the installer made stays, as a plain copy of `main`, so that you can use it again. The seven mods that need `main-popup` don't have this yet.
 
 ### Uninstall
 
-There is no command that removes everything. In the folder you cloned:
+There is no command that removes everything. If you added mods to a layout you want to keep, [undo those installs](#undo-an-install) instead, because a layout can't show a mod you deleted.
+
+In the folder you cloned:
 
 1. Go back to Herdr's own layout:
 
@@ -194,14 +207,24 @@ There is no command that removes everything. In the folder you cloned:
    ```
 
 3. In `~/.config/herdr-app/keys.json`, remove the [shortcuts](#shortcuts) the mods added.
-4. Delete the mods and their layout, then restart:
+4. Delete the mods:
 
    ```bash
    for mod in herdr-*/mods/*/; do
      installed=~/.config/herdr-app/mods/$(basename "$mod")
      if [ -d "$installed" ]; then rm -r "$installed"; fi
    done
-   rm ~/.config/herdr-app/layouts/main-popup.json
+   ```
+
+5. If you only used `main-popup` for these mods, turn it back into a plain copy of `main`. Don't delete it, because Herdr may refuse that name if you install again:
+
+   ```bash
+   cp ~/.config/herdr-app/layouts/main.json ~/.config/herdr-app/layouts/main-popup.json
+   ```
+
+6. Restart Herdr:
+
+   ```bash
    herdr-app do app.restart
    ```
 
@@ -221,7 +244,8 @@ To take a single block off the screen, use `python3 herdr-sessions/install.py --
 ## Known limits
 
 - **Three mods may not show up.** The `main` layout in Herdr 0.1.21 has no place for `herdr-status`, for `herdr-agents`, or for the terminal title bar in `herdr-chrome`. Their installers still say they succeeded.
-- **Most installers only know the layout name `main-popup`.** `herdr-git`, `herdr-markdown`, `herdr-quotas`, `herdr-services`, `herdr-spectra`, `herdr-todo`, `herdr-sessions` and `herdr-popup` accept `--layout`.
+- **Six mods only know the layout name `main-popup`:** `herdr-agents`, `herdr-chrome`, `herdr-spaces`, `herdr-status`, `herdr-tabs` and `herdr-wallpaper`. The other installers accept `--layout`.
+- **Services, Spectra and Todo have no button without `herdr-tabs`.** Herdr's own tab bar only has buttons for its own panels. Their shortcuts work without it.
 - **Quotas and the status bar know two Claude Code accounts,** `~/.claude` and `~/.claude-work`, and one Codex account, `~/.codex`. `herdr-sessions` finds every folder that starts with `~/.claude` or `~/.codex`.
 - **Quota numbers can stop working** when Claude Code, Codex or Antigravity change how they report usage.
 
@@ -231,6 +255,7 @@ To take a single block off the screen, use `python3 herdr-sessions/install.py --
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `herdr-*/mods/<name>/`    | The mod: `mod.json`, `main.js`, helpers and icons                                                                                                                                                      |
 | `herdr-*/install.py`      | Its installer                                                                                                                                                                                          |
+| `mod_installer.py`        | What most installers share                                                                                                                                                                             |
 | `herdr-*/tests/`          | Its tests                                                                                                                                                                                              |
 | `icons/`, `programs.json` | Icons for the agents, and which program gets which. No installer copies them: put the icons in `~/.config/herdr-app/custom-icons/` and add the entries to `~/.config/herdr-app/programs.json` yourself |
 | `themes/`                 | The Liquid Glass theme                                                                                                                                                                                 |

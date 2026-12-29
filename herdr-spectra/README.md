@@ -18,6 +18,8 @@
 
 ## 安裝
 
+右上角的按鈕由 [`herdr-tabs`](../herdr-tabs) 提供。只想用快捷鍵的話，可以不裝它。
+
 ```bash
 python3 herdr-tabs/install.py
 python3 herdr-spectra/install.py

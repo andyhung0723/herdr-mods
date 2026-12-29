@@ -2,15 +2,15 @@ Herdr popup terminal
 
 安裝（在一般本機 Terminal 或 Herdr shell 中執行）：
 
-  python3 herdr-popup/install.py --clone-from main --layout main-popup
+  python3 herdr-popup/install.py
 
-預覽變更，不寫檔或執行 Herdr 命令：
+預覽變更，不寫檔：
 
-  python3 herdr-popup/install.py --clone-from main --layout main-popup --dry-run
+  python3 herdr-popup/install.py --dry-run
 
-安裝會透過 Herdr 原生命令複製並切換到 main-popup，保留原 main。
-新增一個零高度 controller 及 main-popup 專用的 Ctrl+B T 快捷鍵。
-設定變更前會建立備份；既有快捷鍵衝突或不同內容的同名 mod 都會中止。
+會裝進你正在用的版面。如果那是 Herdr 內建的版面，就裝進 main-popup，沒有的話會從 main 複製一份並切換過去，保留原 main。
+新增一個零高度 controller，以及只在這個版面有效的 Ctrl+B T 快捷鍵。
+設定變更前會建立備份；快捷鍵已經有其他用途時會停下，可用 --key 換一個。
 popup-terminal mod 會執行 hc 查詢與啟動 shell，沒有 HTTP 請求；
 新 shell 會載入使用者原有 shell 設定。
 
@@ -43,7 +43,7 @@ JS 測試使用 hc／GPUI mock，驗證狀態和命令，不取代 Herdr 原生�
 復原：
 
 - herdr-app do layout.switch --name main 可回到原版面。
-- 安裝腳本會印出 keys.json 與 main-popup.json 的備份位置。
+- 安裝程式會印出復原用的指令，把這次改到的檔案換回安裝前的樣子。
 - 移除前可用 hc ls 查詢 labels 中 herdr.popup-terminal 所標記的 shell；
   它們不因收起 popup 或關閉 Herdr 而終止，請對確認過的 address 執行 hc kill。
 

@@ -12,7 +12,7 @@
 
 * **`mods/markdown-preview/`**：核心預覽模組，支援作為獨立 Pane 或 Dialog / Overlay 運行。
 
-檔案面板裡的 Markdown 預覽由 [`herdr-files`](../herdr-files) 的 `enhanced-files` 提供。這個安裝程式會把版面的檔案面板指到它，所以 `herdr-files` 也要裝。
+檔案面板裡的 Markdown 預覽由 [`herdr-files`](../herdr-files) 的 `enhanced-files` 提供，要另外安裝。沒裝也能用彈出視窗和分割面板。
 
 ---
 
@@ -33,8 +33,10 @@ python3 herdr-markdown/install.py --dry-run
 安裝腳本會自動完成：
 1. 執行 `herdr-app check` 驗證所有模組渲染相容性。
 2. 複製模組至 `~/.config/herdr-app/mods/`。
-3. 自動備份並於 `keys.json` 中配置 `ctrl-b m` 快捷鍵。
-4. 自動備份並更新 `main-popup.json` 版面中的檔案面板為 `enhanced-files`。
+3. 在 `keys.json` 設定 `ctrl-b m` 快捷鍵。
+4. 如果裝過 `herdr-files`，把版面的檔案面板換成 `enhanced-files`。
+
+改到的檔案都會先備份，並印出復原用的指令。
 
 ---
 

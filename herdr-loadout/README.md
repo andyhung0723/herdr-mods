@@ -31,13 +31,20 @@
 
 ## 安裝
 
-`--loadout-repo` 是你 clone agent-loadout 的位置：
+```bash
+python3 herdr-loadout/install.py --dry-run
+python3 herdr-loadout/install.py
+```
+
+安裝程式會透過 `PATH` 裡的 `loadout` 指令找到你的 agent-loadout。找不到的話，用 `--loadout-repo` 指定你 clone 的位置：
 
 ```bash
-python3 herdr-loadout/install.py --loadout-repo ~/path/to/agent-loadout --dry-run
 python3 herdr-loadout/install.py --loadout-repo ~/path/to/agent-loadout
+```
 
-# 在不動真實設定的沙盒裡試玩
+想在不動真實設定的沙盒裡試玩：
+
+```bash
 python3 herdr-loadout/install.py --manifest /path/to/preview/loadout.toml --state /path/to/preview/state.json
 ```
 
@@ -46,7 +53,7 @@ python3 herdr-loadout/install.py --manifest /path/to/preview/loadout.toml --stat
 1. 跑 `herdr-app check`；
 2. 複製 mod 到 `~/.config/herdr-app/mods/loadout`；
 3. 寫入 `config.json`，內容是 node（需 >= 24）與 `agent-loadout/bin/loadout.js` 的絕對路徑。從 GUI 啟動的 Herdr 不會繼承 nvm 的 `PATH`，所以 mod 不依賴 `PATH`；
-4. 綁定 `ctrl-b l` → `mod.open:loadout`。該鍵已被其他功能佔用時會拒絕安裝，可用 `--key` 改鍵。
+4. 綁定 `ctrl-b l` → `mod.open:loadout`。該鍵已被其他功能佔用時會停下，可用 `--key` 改鍵。
 
 ## 架構
 

@@ -5,7 +5,7 @@
 ## 功能
 
 1. **右上角按鈕 + 右側獨立面板（Right-Side Panel）**
-   - 點擊右上角 Tab Bar 的 **`Services`**（`[ ⚡ Services ]`）按鈕即可開關右側面板。
+   - 點擊右上角 Tab Bar 的 **`Services`**（`[ ⚡ Services ]`）按鈕即可開關右側面板。按鈕由 [`herdr-tabs`](../herdr-tabs) 提供，沒裝的話用快捷鍵打開。
    - **分頁 A：Ports & Processes**：
      - 自動掃描 macOS 監聽中 TCP Ports（`lsof` + `ps` 快速聚合）。
      - 🚀 **Dev Servers** 優先高亮展示（Node.js, Vite, Next.js, FastAPI, PostgreSQL, Redis 等）。
