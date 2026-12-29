@@ -12,7 +12,6 @@ const MOD_DIR = path.resolve(__dirname, "../mods/agent-sessions");
 const COLLECTOR_PY = path.join(MOD_DIR, "collector.py");
 const COLLECTOR_JS = path.join(MOD_DIR, "collector.js");
 const MAIN_JS = path.join(MOD_DIR, "main.js");
-const INSTALL_PY = path.resolve(__dirname, "../install.py");
 
 function makeNode(tag, value) {
   const node = {
@@ -480,47 +479,6 @@ test("resolveActiveWorkspace prefers focused cwd and pane cwd over space initial
     ],
   });
   assert.equal(env3.main.resolveActiveWorkspace().folder, "/work/Aor-Console");
-});
-
-test("install.py injects and removes sessions block cleanly in dry-run and real temp herdr home", () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-sessions-install-"));
-  try {
-    const layoutsDir = path.join(tmp, "layouts");
-    fs.mkdirSync(layoutsDir, { recursive: true });
-    fs.writeFileSync(path.join(tmp, "view.json"), JSON.stringify({ layout: "main-popup" }));
-    fs.writeFileSync(
-      path.join(layoutsDir, "main-popup.json"),
-      JSON.stringify({
-        id: "root",
-        children: [
-          {
-            id: "sidebar",
-            children: [
-              { id: "sidebar-lists", type: "column", children: [{ id: "spaces" }, { id: "agents" }] },
-            ],
-          },
-        ],
-      })
-    );
-
-    execFileSync("python3", [INSTALL_PY, "--herdr-home", tmp, "--dry-run"], { encoding: "utf8" });
-    const afterDry = JSON.parse(fs.readFileSync(path.join(layoutsDir, "main-popup.json"), "utf8"));
-    assert.equal(afterDry.children[0].children[0].children.length, 2);
-
-    execFileSync("python3", [INSTALL_PY, "--herdr-home", tmp], { encoding: "utf8" });
-    const afterInstall = JSON.parse(fs.readFileSync(path.join(layoutsDir, "main-popup.json"), "utf8"));
-    const listChildren = afterInstall.children[0].children[0].children;
-    assert.equal(listChildren.length, 3);
-    assert.equal(listChildren[2].id, "sessions");
-    assert.equal(listChildren[2].content.mod, "agent-sessions");
-    assert.ok(fs.existsSync(path.join(tmp, "mods", "agent-sessions", "main.js")));
-
-    execFileSync("python3", [INSTALL_PY, "--herdr-home", tmp, "--uninstall"], { encoding: "utf8" });
-    const afterUninstall = JSON.parse(fs.readFileSync(path.join(layoutsDir, "main-popup.json"), "utf8"));
-    assert.equal(afterUninstall.children[0].children[0].children.length, 2);
-  } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
 });
 
 test("copy and failed resume show a toast Herdr can display", async () => {

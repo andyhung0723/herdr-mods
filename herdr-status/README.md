@@ -32,7 +32,10 @@
 
 ### 2. 輸入法指示（IME Badge）
 - `mods/enhanced-status/ime-watcher.swift` 監聽 macOS 輸入法切換，把目前狀態寫入 `/tmp/herdr-ime.json`，狀態列再讀這個檔顯示 `注` / `倉` / `拼` / `ABC` 等 badge。
-- 安裝時以 `swiftc` 現場編譯（需要 Xcode Command Line Tools），並註冊 LaunchAgent `com.herdr.ime-watcher` 常駐。沒有 `swiftc` 時只略過這個功能，badge 固定顯示 `ABC`。
+- 狀態列放進版面之後，安裝程式才會用 `swiftc` 現場編譯（需要 Xcode Command Line Tools），並註冊 LaunchAgent `com.herdr.ime-watcher`，登入時自動啟動。只有 macOS 上預設的 `~/.config/herdr-app` 會這樣做，用 `--home` 裝到別的資料夾時不會。
+- 編譯或啟動失敗時，狀態列照樣能用，只是 badge 可能停在舊的輸入法或 `ABC`。照訊息處理完，再執行一次安裝程式就會重試。更新時編譯失敗，會繼續用原本的程式。
+- 如果同名的登入項目已經在啟動別的程式，或看不出它啟動什麼，安裝程式不會動它，只會告訴你是哪個檔案。
+- 執行安裝程式或復原之後，如果已經沒有任何版面顯示這個狀態列，背景程式、登入項目和編譯出來的檔案會一起移除。
 - 除錯：`~/.config/herdr-app/mods/enhanced-status/ime-watcher --once` 印出目前判讀結果。
 
 ## 安裝

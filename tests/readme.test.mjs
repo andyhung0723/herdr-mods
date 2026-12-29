@@ -28,17 +28,9 @@ for (const [name, text] of Object.entries(readmes)) {
   });
 
   test(`${name} lists every shortcut the installers set`, () => {
-    const keys = globSync("herdr-*/install.py", { cwd: root }).flatMap((installer) => {
-      const source = read(installer);
-      const isSet = (line) => {
-        const constant = line.match(/^([A-Z_]+) = /)?.[1];
-        return !constant || (!constant.startsWith("LEGACY_") && source.split(constant).length > 2);
-      };
-      return source
-        .split("\n")
-        .filter(isSet)
-        .flatMap((line) => [...line.matchAll(/"((?:ctrl-b|cmd)[ -][^"\s]+)"/g)].map(([, key]) => key));
-    });
+    const keys = globSync("herdr-*/install.py", { cwd: root }).flatMap((installer) =>
+      [...read(installer).matchAll(/"((?:ctrl-b|cmd)[ -][^"\s]+)"/g)].map(([, key]) => key),
+    );
     assert.ok(keys.length > 10);
     const shown = (key) =>
       key

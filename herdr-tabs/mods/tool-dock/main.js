@@ -162,7 +162,7 @@ export default class ToolDock extends View {
         utilityItem(
           "dock-add-machine",
           "Add machine",
-          "mods/enhanced-workspace-chrome/plus.svg",
+          "mods/tool-dock/plus.svg",
           () => run("mod.open", { name: "machine-add" })
         )
       )
@@ -170,7 +170,7 @@ export default class ToolDock extends View {
         utilityItem(
           "dock-settings",
           "Settings",
-          "mods/enhanced-workspace-chrome/settings.svg",
+          "mods/tool-dock/settings.svg",
           () => run("app.settings"),
           hasUpdate
         )

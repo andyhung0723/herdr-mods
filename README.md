@@ -9,7 +9,7 @@ Herdr Mods adds panels, popups and a new look to the [Herdr](https://herdr.dev/)
 It covers the things you check while coding agents work: how much quota is left, what changed in git, which CI run failed, which port is stuck. Each mod has its own folder and installer, so you can take only the ones you want.
 
 > [!NOTE]
-> The documents inside each mod's folder, some installer messages and parts of the interface are in Traditional Chinese.
+> The documents inside each mod's folder and parts of the interface are in Traditional Chinese.
 
 ## What each mod does
 
@@ -76,7 +76,7 @@ Some mods need more:
 
 ## Install
 
-The installers edit Herdr's layouts and shortcuts, and [three of them don't back up everything](#what-an-installer-changes). If you have changed yours, copy `~/.config/herdr-app/layouts` and `~/.config/herdr-app/keys.json` somewhere first.
+The installers edit Herdr's layouts and shortcuts. They [keep a copy](#what-an-installer-changes) of what they change, so that you can undo it.
 
 ### 1. Get the mods
 
@@ -98,22 +98,16 @@ python3 herdr-git/install.py
 
 Herdr resets its own layouts every time it starts, so the mods need a layout of yours. If you're using your own layout, the installer adds the mod there. If not, it uses the one called `main-popup`. If that doesn't exist either, it copies `main` to `main-popup` and switches to it. Your `main` layout stays as it was. To use another layout, add `--layout` and its name. Mods that only open with a shortcut leave the layouts alone.
 
-`herdr-agents`, `herdr-chrome`, `herdr-sessions`, `herdr-spaces`, `herdr-status`, `herdr-tabs` and `herdr-wallpaper` don't do that yet. They look for a layout called `main-popup`. If you don't have it, make it before you install one of them:
+`--dry-run` writes nothing. To install everything except `herdr-loadout` and `herdr-toast`:
 
 ```bash
-herdr-app do layout.clone --name main --as main-popup
-```
-
-`--dry-run` writes nothing, except in `herdr-spaces`, which ignores it and installs.
-
-To install everything except `herdr-loadout` and `herdr-toast`, make sure Herdr shows `main-popup` or one of its own layouts. Otherwise some mods go to the layout you're using, and others to `main-popup`.
-
-```bash
-python3 herdr-popup/install.py && for mod in herdr-*/; do
-  case "$mod" in herdr-popup/ | herdr-loadout/ | herdr-toast/) continue ;; esac
+for mod in herdr-*/; do
+  case "$mod" in herdr-loadout/ | herdr-toast/) continue ;; esac
   python3 "${mod}install.py"
 done
 ```
+
+`herdr-chrome` and `herdr-status` usually stop if your layout is based on [a recent `main`](#known-limits). The others still get installed.
 
 `herdr-loadout` finds your copy of Agent Loadout through the `loadout` command. If it can't, tell it where you cloned it:
 
@@ -136,14 +130,12 @@ herdr-app do app.restart
 ### What an installer changes
 
 - **Checks first:** it runs `herdr-app check` on the mod, and stops if the check fails.
-- **Copies the mod** to `~/.config/herdr-app/mods/`, replacing an older copy, including any edits you made there.
-- **Adds it to your layout,** and sets its shortcut in `keys.json`. If you later remove either one yourself, installing again doesn't bring it back.
+- **Copies the mod** to `~/.config/herdr-app/mods/`, replacing an older copy, including any edits you made there. `herdr-wallpaper` copies a picture and a theme to `backgrounds/` and `themes/` instead.
+- **Adds it to your layout,** and sets its shortcut in `keys.json`. If you later remove either one, or change how it looks, installing again leaves that alone. To add a mod to your layout again, use `--layout`. If you don't have a layout of your own, updating `herdr-wallpaper` doesn't make one.
 - **Changes everything or nothing.** If something is in the way or a write fails, your files stay as they were. Only a `main-popup` it just made stays, as a plain copy of `main`.
 - **Keeps a copy** of what it changes in `~/.config/herdr-app/backups/`, and prints the command that [undoes the install](#undo-an-install).
 
-The seven mods that need `main-popup` don't all work like this yet. Some copy files before they check anything, and installing one again can change its look back. They keep their copies in `backups/` or `.backups/`, but `herdr-spaces` keeps none, `herdr-status` leaves out the layout, and `herdr-wallpaper` leaves out the wallpaper and theme it replaces.
-
-Two mods go further. `herdr-tabs` also overwrites Herdr's own `tabs` mod, which Herdr puts back at its next start. `herdr-status` adds a background program that starts when you log in and watches the input method.
+`herdr-status` goes further. If you use the usual Herdr folder, it adds a background program that starts when you log in and watches the input method. If that program can't be built or started, the installer tells you why, and the status bar stays installed. Undoing its first install removes the program too.
 
 ## Shortcuts
 
@@ -185,7 +177,9 @@ Each installer prints a command that puts back the files as they were before, li
 python3 herdr-git/install.py --restore ~/.config/herdr-app/backups/enhanced-git-20261229-101500-000000
 ```
 
-It stops if you changed one of those files since then, or if another layout still uses the mod. To go back several installs, start with the newest. A `main-popup` that the installer made stays, as a plain copy of `main`, so that you can use it again. The seven mods that need `main-popup` don't have this yet.
+It stops if you changed one of those files since then, or if another layout still uses the mod. To go back several installs, start with the newest. A `main-popup` that the installer made stays, as a plain copy of `main`, so that you can use it again.
+
+Backups from earlier versions of these installers, such as everything in `~/.config/herdr-app/.backups/`, don't work with `--restore`. Copy those files back yourself.
 
 ### Uninstall
 
@@ -230,7 +224,9 @@ In the folder you cloned:
 
 Your todos (`todos.json`) and notes (`data/scratchpad/`) stay in `~/.config/herdr-app`, and so do the theme, the wallpaper and the backups.
 
-To take a single block off the screen, use `python3 herdr-sessions/install.py --uninstall` or `python3 herdr-quotas/install.py --remove-widget`. The other mods have no such option.
+To take a single block off the screen, use `python3 herdr-sessions/install.py --remove-widget` or `python3 herdr-quotas/install.py --remove-widget`. The other mods have no such option.
+
+If you still have `wallpaper-carousel`, which used to be here, delete its folder in `~/.config/herdr-app/mods/`, the `wallpaper-carousel-controller` block in your layout, and its shortcuts in `keys.json`.
 
 ## Permissions and data
 
@@ -243,8 +239,9 @@ To take a single block off the screen, use `python3 herdr-sessions/install.py --
 
 ## Known limits
 
-- **Three mods may not show up.** The `main` layout in Herdr 0.1.21 has no place for `herdr-status`, for `herdr-agents`, or for the terminal title bar in `herdr-chrome`. Their installers still say they succeeded.
-- **Six mods only know the layout name `main-popup`:** `herdr-agents`, `herdr-chrome`, `herdr-spaces`, `herdr-status`, `herdr-tabs` and `herdr-wallpaper`. The other installers accept `--layout`.
+- **`herdr-chrome` and `herdr-status` don't fit the `main` layout of Herdr 0.1.21.** It has no place for the clock and the status bar, so their installers stop and change nothing. If another layout of yours already shows them, they only update the mod. They do fit a layout you copied from an older `main`, such as the one in 0.1.11. The [Workspace view](herdr-spaces/WORKSPACE.md) needs both.
+- **`herdr-spaces` takes the place of the search field** in the sidebar of Herdr 0.1.21. `Cmd+Shift+P` still opens the search.
+- **`herdr-chrome` doesn't put its terminal title bar in your layout.** It only copies the mod, `glass-pane`. Herdr's own title bar shows the git branch, and this one doesn't.
 - **Services, Spectra and Todo have no button without `herdr-tabs`.** Herdr's own tab bar only has buttons for its own panels. Their shortcuts work without it.
 - **Quotas and the status bar know two Claude Code accounts,** `~/.claude` and `~/.claude-work`, and one Codex account, `~/.codex`. `herdr-sessions` finds every folder that starts with `~/.claude` or `~/.codex`.
 - **Quota numbers can stop working** when Claude Code, Codex or Antigravity change how they report usage.
@@ -255,11 +252,11 @@ To take a single block off the screen, use `python3 herdr-sessions/install.py --
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `herdr-*/mods/<name>/`    | The mod: `mod.json`, `main.js`, helpers and icons                                                                                                                                                      |
 | `herdr-*/install.py`      | Its installer                                                                                                                                                                                          |
-| `mod_installer.py`        | What most installers share                                                                                                                                                                             |
+| `mod_installer.py`        | What the installers share                                                                                                                                                                              |
 | `herdr-*/tests/`          | Its tests                                                                                                                                                                                              |
 | `icons/`, `programs.json` | Icons for the agents, and which program gets which. No installer copies them: put the icons in `~/.config/herdr-app/custom-icons/` and add the entries to `~/.config/herdr-app/programs.json` yourself |
 | `themes/`                 | The Liquid Glass theme                                                                                                                                                                                 |
-| `tests/`                  | Checks that both READMEs match each other and the mods                                                                                                                                                 |
+| `tests/`                  | Checks of the installers and of both READMEs                                                                                                                                                           |
 
 ## Development
 

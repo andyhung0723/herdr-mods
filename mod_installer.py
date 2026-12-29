@@ -20,10 +20,11 @@ import tempfile
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, Dict, Iterator, List, Optional, Tuple, Union
+from typing import Callable, Dict, Iterator, List, Optional, Set, Tuple, Union
 
 DEFAULT_HOME = "~/.config/herdr-app"
 KEYS = "keys.json"
+LAYOUT_FILE = r"layouts/[^/]+\.json"
 OWN_LAYOUT = "main-popup"
 SHIPPED_LAYOUTS = {"main", "terminals", "win98"}
 # Herdr saves window sizes and the like here whenever it wants
@@ -44,12 +45,24 @@ class WriteError(InstallError):
 
 @dataclass(frozen=True)
 class Place:
-    """Where a mod shows up in a layout."""
+    """Where something shows up in a layout."""
 
-    mod: str
+    is_in: Callable[[dict], bool]
     where: str
     add: Callable[[dict], bool]  # False when the layout has no place for it
     button_from_tabs: bool = False
+
+
+@dataclass(frozen=True)
+class Step:
+    """Something outside the Herdr folder. When it fails, the installed files stay."""
+
+    does: str
+    run: Callable[[], str]  # returns what to tell the user
+
+
+def no_step(herdr: Herdr, changes: Files) -> Optional[Step]:
+    return None
 
 
 @dataclass(frozen=True)
@@ -59,14 +72,40 @@ class Mod:
     action: str = ""
     place: Optional[Place] = None
     only_in_layout: bool = False
+    stops_unless_shown: bool = False  # even an update, when there is no place for it
     keys_in_layout: bool = False
     may_replace: Tuple[str, ...] = ()
     settings: Callable[[], Dict[str, bytes]] = dict
     remove_block: str = ""
+    comes_with: Tuple[Mod, ...] = ()
+    made_later: Tuple[str, ...] = ()  # files in its folder that the last step makes
+    last_step: Callable[[Herdr, Files], Optional[Step]] = no_step
 
     @property
     def name(self) -> str:
         return self.source.name
+
+    @property
+    def main_file(self) -> str:
+        return f"mods/{self.name}/main.js"
+
+    def files(self) -> Files:
+        from_repository = {
+            name: (self.source / name).read_bytes()
+            for name in files_in(self.source)
+            if name not in self.made_later
+        }
+        return {
+            f"mods/{self.name}/{name}": data
+            for name, data in {**from_repository, **self.settings()}.items()
+        }
+
+    def owns(self, file: str) -> bool:
+        return file.startswith(f"mods/{self.name}/")
+
+    def shown_by(self, file: str) -> Set[Tuple[str, object]]:
+        """The settings that need this file."""
+        return {("mod", self.name)} if file == self.main_file else set()
 
     @property
     def opens_with(self) -> str:
@@ -78,6 +117,43 @@ class Mod:
             opened = arguments.get("name") if isinstance(arguments, dict) else None
             return action.get("command") == "mod.open" and opened == self.name
         return action in (self.opens_with, f"mod.open:{self.name}")
+
+
+@dataclass(frozen=True)
+class Look:
+    """Changes how a layout looks, without a mod."""
+
+    name: str
+    place: Place
+    copies: Tuple[Tuple[str, Path], ...] = ()  # the main file comes first
+
+    keys = made_later = comes_with = ()
+    keys_in_layout = False
+    only_in_layout = True
+    stops_unless_shown = False
+    remove_block = ""
+    last_step = staticmethod(no_step)
+
+    @property
+    def main_file(self) -> str:
+        return self.copies[0][0] if self.copies else ""
+
+    def files(self) -> Files:
+        return {name: source.read_bytes() for name, source in self.copies}
+
+    def owns(self, file: str) -> bool:
+        return file in dict(self.copies)
+
+    def shown_by(self, file: str) -> Set[Tuple[str, object]]:
+        if file.startswith("themes/"):
+            return {(key, Path(file).stem) for key in ("theme", "light", "dark")}
+        return {("image", file)}
+
+    def is_opened_by(self, action: object) -> bool:
+        return False
+
+
+Part = Union[Mod, Look]
 
 
 # Places in a layout
@@ -107,19 +183,27 @@ def has_block(layout: dict, name: str) -> bool:
     return any(node.get("id") == name for node in blocks(layout))
 
 
-def instead_of(shipped: str, mod: str) -> Place:
+def instead_of(shipped: str, mod: str, *newer: str) -> Place:
+    """Newer versions of Herdr may draw the same panel with "a-mod" or "a-mod:its-part"."""
+
+    def is_shipped(node: dict) -> bool:
+        shown, props = content(node).get("mod"), content(node).get("props")
+        part = props.get("part") if isinstance(props, dict) else None
+        return shown in (shipped, *newer) or f"{shown}:{part}" in newer
+
     def add(layout: dict) -> bool:
-        replaced = [
-            node for node in blocks(layout) if content(node).get("mod") == shipped
-        ]
+        replaced = [node for node in blocks(layout) if is_shipped(node)]
         for node in replaced:
             node["content"]["mod"] = mod
         return bool(replaced)
 
-    return Place(mod, f"replaces Herdr's own {shipped} panel", add)
+    where = f"replaces Herdr's own {shipped} panel"
+    return Place(lambda layout: shows(layout, mod), where, add)
 
 
 def inside(parent: str, block: dict, where: str, **options: bool) -> Place:
+    mod = block["content"]["mod"]
+
     def add(layout: dict) -> bool:
         holder = next((n for n in blocks(layout) if n.get("id") == parent), {})
         if has_block(layout, block["id"]) or "children" not in holder:
@@ -127,7 +211,7 @@ def inside(parent: str, block: dict, where: str, **options: bool) -> Place:
         holder["children"].append(copy.deepcopy(block))
         return True
 
-    return Place(block["content"]["mod"], where, add, **options)
+    return Place(lambda layout: shows(layout, mod), where, add, **options)
 
 
 def right_panel(name: str, mod: str) -> Place:
@@ -160,7 +244,8 @@ def controller(mod: str) -> Place:
         column["children"].append(copy.deepcopy(block))
         return True
 
-    return Place(mod, "added, invisible until you open it", add)
+    where = "added, invisible until you open it"
+    return Place(lambda layout: shows(layout, mod), where, add)
 
 
 # The Herdr folder
@@ -173,6 +258,18 @@ def files_in(folder: Path) -> List[str]:
         if (path.is_file() or path.is_symlink())
         and not NOT_PART_OF_A_MOD.intersection(path.relative_to(folder).parts)
     ]
+
+
+def settings_in(value: object, name: str = "") -> Iterator[Tuple[str, object]]:
+    """Every setting in a JSON file with its name, however deep it is."""
+    if isinstance(value, dict):
+        for key, inner in value.items():
+            yield from settings_in(inner, key)
+    elif isinstance(value, list):
+        for inner in value:
+            yield from settings_in(inner, name)
+    else:
+        yield name, value
 
 
 def encode(value: dict) -> bytes:
@@ -188,6 +285,7 @@ class Herdr:
         chosen = home or os.environ.get("HERDR_APP_HOME") or DEFAULT_HOME
         self.home = Path(chosen).expanduser().resolve()
         self.seen: Files = {}
+        self.choices_seen: Optional[Files] = None
         if not (self.home / "layouts").is_dir():
             raise InstallError(
                 f"{self.home} is not a Herdr folder. "
@@ -195,6 +293,23 @@ class Herdr:
             )
         shown = self.read_json("shared.json", missing={}).get("layout")
         self.shown = shown if isinstance(shown, str) else "main"
+
+    @property
+    def is_the_usual_one(self) -> bool:
+        return self.home == Path(DEFAULT_HOME).expanduser().resolve()
+
+    def after(self, changes: Files) -> Herdr:
+        """The same folder with these changes, whether or not they were written yet."""
+        later = copy.copy(self)
+        later.seen = {**self.seen, **changes}
+        return later
+
+    def layouts(self) -> List[str]:
+        on_disk = {f"layouts/{file.name}" for file in self.home.glob("layouts/*.json")}
+        planned = {name for name in self.seen if re.fullmatch(LAYOUT_FILE, name)}
+        return sorted(
+            Path(name).stem for name in on_disk | planned if self.read(name) is not None
+        )
 
     def read(self, name: str) -> Optional[bytes]:
         """The content the plan is based on. It stays the same when the file changes."""
@@ -236,12 +351,16 @@ class Herdr:
                 f"{self.home / name} doesn't exist. "
                 "Open Herdr once first, so that it can create it."
             )
+        return self.parse(self.home / name, raw)
+
+    @staticmethod
+    def parse(file: Path, raw: bytes) -> dict:
         try:
             value = json.loads(raw)
         except ValueError as error:
-            raise InstallError(f"Can't read {self.home / name}: {error}") from error
+            raise InstallError(f"Can't read {file}: {error}") from error
         if not isinstance(value, dict):
-            raise InstallError(f"{self.home / name} should contain a JSON object.")
+            raise InstallError(f"{file} should contain a JSON object.")
         return value
 
     def read_layout(self, name: str) -> dict:
@@ -250,6 +369,41 @@ class Herdr:
         if not is_layout(tree):
             raise InstallError(f"{self.home / file} has blocks that can't be read.")
         return tree
+
+    def read_choices(self) -> Files:
+        """What the user picked in Herdr. It is only read, so links are fine here."""
+        state = sorted(self.home.glob("layouts/.state/*.json"))
+        return {
+            str(file.relative_to(self.home)): file.read_bytes()
+            for file in (*state, self.home / "settings.json")
+            if file.exists()
+        }
+
+    def saved_choices(self) -> Dict[str, dict]:
+        self.choices_seen = self.read_choices()
+        choices = {
+            name: self.parse(self.home / name, raw)
+            for name, raw in self.choices_seen.items()
+        }
+        for name, saved in choices.items():
+            if name.startswith("layouts/"):
+                # This is Herdr's own copy of the layout, not a choice
+                saved.pop("file", None)
+        return choices
+
+    def stop_if_choices_changed(self) -> None:
+        was_read = self.choices_seen is not None
+        if was_read and self.choices_seen != self.read_choices():
+            raise InstallError(
+                "Something was just changed in Herdr. "
+                "Run this again to use the new settings."
+            )
+
+    def shell_command(self, action: str, layout: str, *more: str) -> str:
+        """Something to do with a layout, written out for the user to paste."""
+        home = f"HERDR_APP_HOME={shlex.quote(str(self.home))} "
+        command = ["herdr-app", "do", action, "--name", layout, *more]
+        return ("" if self.is_the_usual_one else home) + shlex.join(command)
 
     def command(self, *arguments: str) -> Tuple[bool, str]:
         try:
@@ -343,36 +497,45 @@ def pick_layout(herdr: Herdr, wanted: Optional[str]) -> Optional[str]:
     return next((name for name in choices if name in own), None)
 
 
-def plan_layout(herdr: Herdr, place: Optional[Place], wanted: Optional[str]) -> Layout:
+def plan_layout(
+    herdr: Herdr, place: Optional[Place], wanted: Optional[str], may_copy: bool
+) -> Layout:
     own = pick_layout(herdr, wanted)
     if not place:
         return Layout(wanted or herdr.shown, {})
     if own:
         return Layout(own, herdr.read_layout(own))
     main = herdr.read_layout("main")
-    is_worth_a_copy = place.add(copy.deepcopy(main))
+    is_worth_a_copy = may_copy and place.add(copy.deepcopy(main))
     return Layout(OWN_LAYOUT if is_worth_a_copy else herdr.shown, main, is_own=False)
 
 
-def plan_files(herdr: Herdr, mod: Mod) -> Files:
-    folder = f"mods/{mod.name}"
-    herdr.read(f"{folder}/main.js")
-    wanted: Files = {
-        f"{folder}/{name}": (mod.source / name).read_bytes()
-        for name in files_in(mod.source)
-    }
-    wanted.update({f"{folder}/{name}": data for name, data in mod.settings().items()})
-    for name in files_in(herdr.home / folder):
-        wanted.setdefault(f"{folder}/{name}", None)
+def is_new(herdr: Herdr, part: Part) -> bool:
+    return not part.main_file or herdr.read(part.main_file) is None
+
+
+def plan_files(herdr: Herdr, part: Part) -> Files:
+    wanted = part.files()
+    if isinstance(part, Mod):
+        folder = herdr.path_of(part.main_file).parent
+        for name in files_in(folder):
+            if name not in part.made_later:
+                wanted.setdefault(f"mods/{part.name}/{name}", None)
     return {name: data for name, data in wanted.items() if herdr.read(name) != data}
 
 
-def plan_place(mod: Mod, place: Place, may_add: bool, plan: Plan) -> bool:
-    """Returns whether the plan adds the mod to the layout."""
-    layout = plan.layout
-    if shows(layout.tree, place.mod):
+def plan_place(
+    herdr: Herdr, part: Part, plan: Plan, is_wanted: bool, may_add: bool
+) -> bool:
+    """Returns whether the plan adds the part to the layout."""
+    layout, place = plan.layout, part.place
+    if place.is_in(layout.tree):
         return False
-    if may_add and place.add(layout.tree):
+
+    with_it = copy.deepcopy(layout.tree)
+    has_room = place.add(with_it)
+    if has_room and (is_wanted or may_add):
+        layout.tree = with_it
         plan.changes[layout.file] = encode(layout.tree)
         plan.summary.append(f"Layout {layout.name}: {place.where}")
         if place.button_from_tabs and not shows(layout.tree, "tool-dock"):
@@ -381,19 +544,32 @@ def plan_place(mod: Mod, place: Place, may_add: bool, plan: Plan) -> bool:
                 "herdr-tabs adds the buttons."
             )
         return True
-    if not may_add:
+
+    def is_useless() -> bool:
+        layouts = map(herdr.read_layout, herdr.layouts())
+        return (may_add or part.stops_unless_shown) and not any(
+            map(place.is_in, layouts)
+        )
+
+    if has_room and layout.is_own:
         plan.notes.append(
-            f"It isn't in layout {layout.name}. "
+            f"{part.name} isn't in layout {layout.name}. "
             f"To add it, run this again with --layout {layout.name}"
         )
-    elif mod.only_in_layout:
+    elif has_room:
+        plan.notes.append(
+            f"{part.name} isn't in layout {layout.name}. To add it, make your own layout "
+            f"first, then run this again with --layout {OWN_LAYOUT}:\n"
+            f"  {herdr.shell_command('layout.clone', 'main', '--as', OWN_LAYOUT)}"
+        )
+    elif part.only_in_layout and (is_wanted or is_useless()):
         raise InstallError(
-            f"Layout {layout.name} has no place for {mod.name}, "
+            f"Layout {layout.name} has no place for {part.name}, "
             "and there is no other way to open it."
         )
     else:
         plan.notes.append(
-            f"It isn't in layout {layout.name}, which has no place for it."
+            f"{part.name} isn't in layout {layout.name}, which has no place for it."
         )
     return False
 
@@ -455,46 +631,66 @@ def plan_keys(
     return list(dict.fromkeys(already + keys))
 
 
-def plan_install(herdr: Herdr, mod: Mod, options: argparse.Namespace) -> Plan:
-    first_time = herdr.read(f"mods/{mod.name}/main.js") is None
-    plan = Plan("Installed" if first_time else "Updated", plan_files(herdr, mod))
-    plan.layout = plan_layout(herdr, mod.place, options.layout)
+def plan_install(herdr: Herdr, mod: Part, options: argparse.Namespace) -> Plan:
+    first_time = is_new(herdr, mod)
+    plan = Plan("Installed" if first_time else "Updated")
+    parts = (mod, *mod.comes_with)
+    for part in parts:
+        plan.changes.update(plan_files(herdr, part))
+    # Someone who only updates a look may have chosen another one since then
+    may_copy = first_time or isinstance(mod, Mod)
+    plan.layout = plan_layout(herdr, mod.place, options.layout, may_copy)
+    may_add = may_copy and not plan.layout.is_own
+    for part in parts:
+        if part.place:
+            is_wanted = bool(options.layout) or is_new(herdr, part)
+            added = plan_place(herdr, part, plan, is_wanted, may_add)
+            first_time = first_time or (added and part.keys_in_layout)
     if mod.place:
-        may_add = first_time or bool(options.layout) or not plan.layout.is_own
-        if plan_place(mod, mod.place, may_add, plan) and mod.keys_in_layout:
-            first_time = True
         if plan.layout.name != herdr.shown and plan.layout.is_own:
             plan.notes.append(
                 "That layout isn't on screen. To switch to it: "
-                f"herdr-app do layout.switch --name {plan.layout.name}"
+                + herdr.shell_command("layout.switch", plan.layout.name)
             )
     if mod.keys:
         shortcuts = plan_keys(herdr, mod, options, first_time, plan)
         if not shortcuts:
             plan.notes.append('It has no shortcut. To set one, use --key "ctrl-b j"')
-        elif mod.place and not shows(plan.layout.tree, mod.place.mod):
+        elif mod.place and not mod.place.is_in(plan.layout.tree):
             plan.notes.append(f"Open it with {shortcuts[0]}")
     return plan
 
 
 def plan_removal(herdr: Herdr, mod: Mod, options: argparse.Namespace) -> Plan:
+    def is_unwanted(node: dict) -> bool:
+        is_ours = content(node).get("mod") == mod.name
+        return is_ours and node.get("id") == mod.remove_block
+
     plan = Plan("Updated")
     own = pick_layout(herdr, options.layout)
     layout = Layout(own, herdr.read_layout(own)) if own else None
-    if layout and has_block(layout.tree, mod.remove_block):
+    if layout and any(map(is_unwanted, blocks(layout.tree))):
         for node in list(blocks(layout.tree)):
             if "children" in node:
                 node["children"] = [
-                    child
-                    for child in node["children"]
-                    if child.get("id") != mod.remove_block
+                    child for child in node["children"] if not is_unwanted(child)
                 ]
         plan.changes[layout.file] = encode(layout.tree)
         plan.summary.append(f"Layout {layout.name}: removed {mod.remove_block}")
     return plan
 
 
-def plan_restore(herdr: Herdr, mod: Mod, backup: Path) -> Plan:
+def plan_restore(herdr: Herdr, mod: Part, backup: Path) -> Plan:
+    parts = (mod, *mod.comes_with)
+
+    def is_setting(name: str) -> bool:
+        return name == KEYS or bool(re.fullmatch(LAYOUT_FILE, name))
+
+    def is_ours(name: str) -> bool:
+        if name == KEYS:
+            return bool(mod.keys)
+        return is_setting(name) or any(part.owns(name) for part in parts)
+
     if backup.parent != herdr.home / "backups":
         raise InstallError(
             f"{backup} is not a backup of {herdr.home}. "
@@ -513,11 +709,10 @@ def plan_restore(herdr: Herdr, mod: Mod, backup: Path) -> Plan:
     if owner != mod.name:
         raise InstallError(f"{backup} is a backup of {owner}, not of {mod.name}.")
 
-    own_files = rf"mods/{re.escape(mod.name)}/.+|layouts/[^/]+\.json|keys\.json"
     plan = Plan("Restored", copied=copied, summary=[f"From {backup}"])
     changed_since = []
-    for name in sorted(files, key=lambda name: name.startswith("mods/")):
-        if not re.fullmatch(own_files, name) or ".." in Path(name).parts:
+    for name in sorted(files, key=is_setting, reverse=True):
+        if not is_ours(name) or ".." in Path(name).parts:
             raise InstallError(f"{backup} lists a file it shouldn't: {name}")
         saved = backup / name
         earlier = saved.read_bytes() if saved.is_file() else None
@@ -534,36 +729,42 @@ def plan_restore(herdr: Herdr, mod: Mod, backup: Path) -> Plan:
             + "\nRestore newer backups first, or copy what you need from "
             + str(backup)
         )
-    removes_mod = plan.changes.get(f"mods/{mod.name}/main.js", b"") is None
-    uses = uses_left(herdr, mod, plan.changes) if removes_mod else []
-    if uses:
-        raise InstallError(
-            f"This would remove {mod.name}, which is still used in:\n"
-            + "\n".join(uses)
-            + "\nRestore newer backups first, or take it out there yourself."
-        )
+    for part in parts:
+        uses = uses_left(herdr, part, plan.changes)
+        if uses:
+            raise InstallError(
+                f"This would remove {part.name}, which is still used in:\n"
+                + "\n".join(uses)
+                + "\nRestore newer backups first, or take it out there yourself."
+            )
     return plan
 
 
-def uses_left(herdr: Herdr, mod: Mod, changes: Files) -> List[str]:
-    names = sorted(path.stem for path in herdr.home.glob("layouts/*.json"))
-    for file in (KEYS, *(f"layouts/{name}.json" for name in names)):
-        herdr.read(file)
-    after = copy.copy(herdr)
-    after.seen = {**herdr.seen, **changes}
-    in_layouts = [
-        f"  {herdr.home / 'layouts' / name}.json"
-        for name in names
-        if shows(after.read_layout(name), mod.name)
+def uses_left(herdr: Herdr, part: Part, changes: Files) -> List[str]:
+    removed = [name for name in changes if changes[name] is None and part.owns(name)]
+    needed_by = set().union(*map(part.shown_by, removed))
+    if not needed_by:
+        return []
+    layouts = herdr.layouts()
+    herdr.read(KEYS)
+    after = herdr.after(changes)
+    choices = {f"layouts/{name}.json": after.read_layout(name) for name in layouts}
+    if isinstance(part, Look):
+        choices.update(herdr.saved_choices())
+
+    in_files = [
+        f"  {herdr.home / name}"
+        for name, saved in choices.items()
+        if needed_by.intersection(settings_in(saved))
     ]
     in_keys = [
         f"  {herdr.home / KEYS}: {key} ({section})"
         for section, bindings in after.read_json(KEYS, missing={}).items()
         if isinstance(bindings, dict)
         for key, action in bindings.items()
-        if mod.is_opened_by(action)
+        if part.is_opened_by(action)
     ]
-    return in_layouts + in_keys
+    return in_files + in_keys
 
 
 # Writing the changes
@@ -629,6 +830,7 @@ def carry_out(herdr: Herdr, mod: str, plan: Plan) -> Path:
     ]
     try:
         herdr.stop_if_changed(*herdr.seen.keys() - STATE)
+        herdr.stop_if_choices_changed()
         for name, data in changes.items():
             herdr.stop_if_changed(name)
             write(herdr.home / name, data)
@@ -663,12 +865,12 @@ def put_back(herdr: Herdr, name: str, written: Optional[bytes]) -> bool:
 
 
 def install_into_a_copy(
-    herdr: Herdr, mod: Mod, options: argparse.Namespace, layout: Layout
+    herdr: Herdr, mod: Part, options: argparse.Namespace, layout: Layout
 ) -> Tuple[Plan, Path]:
     """Never deletes the copy, because Herdr may refuse to use the same name again."""
     copied = (
         f"{layout.name} is a copy of Herdr's main layout. "
-        f"To go back: herdr-app do layout.switch --name {herdr.shown}"
+        f"To go back: {herdr.shell_command('layout.switch', herdr.shown)}"
     )
     try:
         herdr.copy_main_layout(layout.name)
@@ -687,7 +889,7 @@ def install_into_a_copy(
 # Running it
 
 # For installers whose mod depends on the options or on what is already installed
-MakeMod = Callable[[Herdr, argparse.Namespace], Mod]
+MakeMod = Callable[[Herdr, argparse.Namespace], Part]
 
 
 def installer_options(description: str) -> argparse.ArgumentParser:
@@ -711,20 +913,36 @@ def installer_options(description: str) -> argparse.ArgumentParser:
     return parser
 
 
-def undo_command(herdr: Herdr, mod: Mod, to: Path) -> str:
-    installer = mod.source.parents[1] / "install.py"
-    is_default = herdr.home == Path(DEFAULT_HOME).expanduser().resolve()
-    home = [] if is_default else ["--home", str(herdr.home)]
-    return shlex.join(["python3", str(installer), *home, "--restore", str(to)])
+def command_line(herdr: Herdr, installer: Path, *options: str) -> str:
+    home = [] if herdr.is_the_usual_one else ["--home", str(herdr.home)]
+    return shlex.join(["python3", str(installer), *home, *options])
 
 
-def show_changes(herdr: Herdr, plan: Plan) -> None:
+def show_changes(herdr: Herdr, plan: Plan, step: Optional[Step]) -> None:
     print(f"Nothing was written. This would change in {herdr.home}:")
     if plan.copies_main_layout:
         print(f"  copy    Herdr's main layout to {plan.layout.name}, and switch to it")
     for name, data in plan.changes.items():
         kind = "remove" if data is None else "update" if herdr.read(name) else "add"
         print(f"  {kind:<7} {name}")
+    if step:
+        print(f"  then    {step.does}")
+
+
+def last_step(herdr: Herdr, mod: Part, plan: Plan) -> Optional[Step]:
+    """The files are fine without this step, so a problem with it is only a note."""
+    try:
+        return mod.last_step(herdr.after(plan.changes), plan.changes)
+    except (InstallError, OSError, subprocess.SubprocessError) as error:
+        plan.notes.append(str(error))
+        return None
+
+
+def take(step: Step) -> str:
+    try:
+        return step.run()
+    except (InstallError, OSError, subprocess.SubprocessError) as error:
+        return str(error)
 
 
 def install(make_mod: MakeMod, options: argparse.Namespace) -> None:
@@ -736,15 +954,18 @@ def install(make_mod: MakeMod, options: argparse.Namespace) -> None:
         plan = plan_removal(herdr, mod, options)
     else:
         plan = plan_install(herdr, mod, options)
-        herdr.check(mod.source)
+        for part in (mod, *mod.comes_with):
+            if isinstance(part, Mod):
+                herdr.check(part.source)
     if plan.changes:
         herdr.path_of("backups/new")
 
-    if not plan.changes:
-        print(f"{mod.name} is up to date.")
-    elif options.dry_run:
-        show_changes(herdr, plan)
+    step = last_step(herdr, mod, plan) if options.dry_run else None
+    if options.dry_run and (plan.changes or step):
+        show_changes(herdr, plan, step)
         print("\n".join(plan.summary))
+    elif not plan.changes:
+        print(f"{mod.name} is up to date.")
     else:
         if plan.copies_main_layout:
             plan, backup = install_into_a_copy(herdr, mod, options, plan.layout)
@@ -753,15 +974,21 @@ def install(make_mod: MakeMod, options: argparse.Namespace) -> None:
         print("\n".join([f"{plan.done} {mod.name}.", *plan.summary]))
         if plan.copied:
             print(plan.copied)
-        print(f"To undo this: {undo_command(herdr, mod, backup)}")
+        undo = command_line(
+            herdr, Path(sys.argv[0]).resolve(), "--restore", str(backup)
+        )
+        print(f"To undo this: {undo}", flush=True)
+    if not options.dry_run:
+        step = last_step(herdr, mod, plan)
+        plan.notes += [take(step)] if step else []
     for note in plan.notes:
         print(f"Note: {note}")
 
 
 def run(
-    mod: Union[Mod, MakeMod], parser: Optional[argparse.ArgumentParser] = None
+    mod: Union[Part, MakeMod], parser: Optional[argparse.ArgumentParser] = None
 ) -> int:
-    make_mod = (lambda herdr, options: mod) if isinstance(mod, Mod) else mod
+    make_mod = (lambda herdr, options: mod) if isinstance(mod, (Mod, Look)) else mod
     options = (parser or installer_options(f"Install {mod.name}")).parse_args()
     try:
         install(make_mod, options)

@@ -1,237 +1,186 @@
 #!/usr/bin/env python3
-"""Install Enhanced Workspace Status (Unified AI Agent Status Bar & IME badge)."""
+"""Install enhanced-status, and the helper that tells it the current input source."""
 
-from __future__ import annotations
-
-import argparse
-import json
 import os
-import shutil
+import plistlib
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone
 from pathlib import Path
+from typing import Optional
+from xml.parsers.expat import ExpatError
 
-MOD_NAME = "enhanced-status"
-IME_WATCHER_SOURCE = "ime-watcher.swift"
-IME_WATCHER_BINARY = "ime-watcher"
-IME_WATCHER_LABEL = "com.herdr.ime-watcher"
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from mod_installer import (
+    InstallError,
+    Mod,
+    Step,
+    instead_of,
+    remove_leftovers,
+    run,
+    shows,
+)
 
-class InstallError(RuntimeError):
-    pass
-
-
-def parse_args(argv: list[str]) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Install Enhanced Workspace Status")
-    parser.add_argument(
-        "--home",
-        type=Path,
-        help="Herdr app home (default: HERDR_APP_HOME or ~/.config/herdr-app)",
-    )
-    parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Validate and print plan without writing",
-    )
-    return parser.parse_args(argv)
+MOD_FOLDER = "mods/enhanced-status"
+SOURCE = f"{MOD_FOLDER}/ime-watcher.swift"
+HELPER = f"{MOD_FOLDER}/ime-watcher"
+LABEL = "com.herdr.ime-watcher"
+SERVICE = f"gui/{os.getuid()}/{LABEL}"
 
 
-def resolve_home(user_home: Path | None) -> Path:
-    if user_home is not None:
-        return user_home.expanduser().resolve()
-    env = os.environ.get("HERDR_APP_HOME")
-    if env:
-        return Path(env).expanduser().resolve()
-    return (Path.home() / ".config" / "herdr-app").resolve()
-
-
-def backup_dir(src: Path, backups_dir: Path) -> Path:
-    ts = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-    dest = backups_dir / f"{src.name}-{ts}"
-    shutil.copytree(src, dest)
-    return dest
-
-
-def copy_mod(src: Path, dest: Path, backups_dir: Path, dry_run: bool) -> None:
-    if dry_run:
-        print(f"[dry-run] Copy mod {src.name} -> {dest}")
-        return
-    if dest.exists():
-        bk = backup_dir(dest, backups_dir)
-        print(f"Backed up existing mod to {bk}")
-        shutil.rmtree(dest)
-    shutil.copytree(src, dest)
-    print(f"Installed mod: {dest}")
-
-
-def build_ime_watcher(mod_dest: Path, dry_run: bool) -> Path | None:
-    source = mod_dest / IME_WATCHER_SOURCE
-    binary = mod_dest / IME_WATCHER_BINARY
-    if sys.platform != "darwin":
-        print("Skip ime-watcher: macOS only")
-        return None
-    if shutil.which("swiftc") is None:
-        print("Warning: swiftc not found (xcode-select --install); IME badge disabled", file=sys.stderr)
-        return None
-    if dry_run:
-        print(f"[dry-run] swiftc -O {source.name} -o {binary}")
-        return binary
-    res = subprocess.run(
-        ["swiftc", "-O", str(source), "-o", str(binary)],
-        capture_output=True,
-        text=True,
-        timeout=300,
-        check=False,
-    )
-    if res.returncode != 0:
-        print(f"Warning: ime-watcher build failed; IME badge disabled\n{res.stderr}", file=sys.stderr)
-        return None
-    print(f"Built {binary}")
-    return binary
-
-
-def render_launch_agent(binary: Path) -> str:
-    return f"""<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>Label</key>
-    <string>{IME_WATCHER_LABEL}</string>
-    <key>ProgramArguments</key>
-    <array>
-        <string>{binary}</string>
-    </array>
-    <key>RunAtLoad</key>
-    <true/>
-    <key>KeepAlive</key>
-    <true/>
-</dict>
-</plist>
-"""
-
-
-def is_launch_agent_loaded(service: str) -> bool:
-    res = subprocess.run(["launchctl", "print", service], capture_output=True, check=False)
-    return res.returncode == 0
-
-
-def unload_launch_agent(service: str, timeout_s: float = 5.0) -> None:
-    # bootout returns before launchd finishes tearing the job down; bootstrapping
-    # during that window fails with "Bootstrap failed: 5: Input/output error".
-    subprocess.run(["launchctl", "bootout", service], capture_output=True, check=False)
-    deadline = time.monotonic() + timeout_s
-    while is_launch_agent_loaded(service) and time.monotonic() < deadline:
-        time.sleep(0.1)
-
-
-def install_launch_agent(binary: Path, dry_run: bool) -> None:
-    plist = Path.home() / "Library" / "LaunchAgents" / f"{IME_WATCHER_LABEL}.plist"
-    domain = f"gui/{os.getuid()}"
-    if dry_run:
-        print(f"[dry-run] Write {plist} and (re)start {domain}/{IME_WATCHER_LABEL}")
-        return
-    plist.parent.mkdir(parents=True, exist_ok=True)
-    plist.write_text(render_launch_agent(binary), encoding="utf-8")
-    unload_launch_agent(f"{domain}/{IME_WATCHER_LABEL}")
-    res = subprocess.run(["launchctl", "bootstrap", domain, str(plist)], capture_output=True, text=True, check=False)
-    if res.returncode != 0:
-        print(f"Warning: could not start ime-watcher agent: {res.stderr.strip()}", file=sys.stderr)
-        return
-    print(f"Started launch agent {IME_WATCHER_LABEL}")
-
-
-def update_layout_node(node: dict, target_id: str, new_mod: str) -> bool:
-    changed = False
-    if node.get("id") == target_id and isinstance(node.get("content"), dict):
-        if node["content"].get("mod") != new_mod:
-            node["content"]["mod"] = new_mod
-            changed = True
-        desired_status = {
-            "background": "chrome",
-            "radius": 12,
-            "border": {"width": 1, "color": "border"},
-            "shadow": "md",
-        }
-        for k, v in desired_status.items():
-            if node.get(k) != v:
-                node[k] = v
-                changed = True
-    for child in node.get("children", []):
-        if isinstance(child, dict) and update_layout_node(child, target_id, new_mod):
-            changed = True
-    return changed
-
-
-def main() -> int:
-    args = parse_args(sys.argv[1:])
-    source_root = Path(__file__).resolve().parent
-    mod_src = source_root / "mods" / MOD_NAME
-
-    if not mod_src.exists():
-        print(f"Error: Missing mod source folder {mod_src}", file=sys.stderr)
-        return 1
-
-    home = resolve_home(args.home)
-    print(f"Herdr app home: {home}")
-
-    print("Running herdr-app check on enhanced-status mod...")
-    child_env = os.environ.copy()
-    child_env["HERDR_APP_HOME"] = str(home)
-    res = subprocess.run(
-        ["herdr-app", "check", str(mod_src)],
+def launchctl(*arguments: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["launchctl", *arguments],
         capture_output=True,
         text=True,
         timeout=30,
         check=False,
-        env=child_env,
     )
-    if res.returncode != 0:
-        print(f"Error: enhanced-status mod failed check: {res.stdout} {res.stderr}", file=sys.stderr)
-        return 1
-    print("✔ enhanced-status mod passed check")
 
-    mods_dir = home / "mods"
-    backups_dir = home / "backups"
-    if not args.dry_run:
-        mods_dir.mkdir(parents=True, exist_ok=True)
-        backups_dir.mkdir(parents=True, exist_ok=True)
 
+def is_loaded() -> bool:
+    return launchctl("print", SERVICE).returncode == 0
+
+
+def unload() -> None:
+    # bootout returns before the program is gone, and bootstrap fails until then
+    launchctl("bootout", SERVICE)
+    deadline = time.monotonic() + 5
+    while is_loaded():
+        if time.monotonic() > deadline:
+            raise InstallError(
+                "The input source helper didn't stop. "
+                f"Stop it with: launchctl bootout {SERVICE}"
+            )
+        time.sleep(0.1)
+
+
+def build(source: Path, helper: Path) -> None:
+    """Replaces the helper only when the new one is complete, because it may be running."""
+    unfinished = helper.with_name(f"{helper.name}.new")
     try:
-        copy_mod(mod_src, mods_dir / MOD_NAME, backups_dir, args.dry_run)
-    except InstallError as e:
-        print(f"Install failed: {e}", file=sys.stderr)
-        return 1
+        result = subprocess.run(
+            ["swiftc", "-O", str(source), "-o", str(unfinished)],
+            capture_output=True,
+            text=True,
+            timeout=300,
+            check=False,
+        )
+        problem = ""
+        if result.returncode:
+            code = f"swiftc ended with code {result.returncode}."
+            problem = result.stderr.strip() or code
+        else:
+            unfinished.replace(helper)
+    except FileNotFoundError:
+        problem = "Can't find swiftc."
+    finally:
+        unfinished.unlink(missing_ok=True)
+    if problem:
+        raise InstallError(
+            "The status bar can't show changes of the input source, "
+            f"because its helper couldn't be built:\n{problem}\n"
+            "Install Apple's tools with xcode-select --install, then run this again."
+        )
 
-    ime_watcher = build_ime_watcher(mods_dir / MOD_NAME, args.dry_run)
-    if ime_watcher is not None:
-        install_launch_agent(ime_watcher, args.dry_run)
 
-    # Update layout in main-popup.json
-    layout_file = home / "layouts" / "main-popup.json"
-    if layout_file.exists():
-        try:
-            with open(layout_file, "r", encoding="utf-8") as f:
-                layout = json.load(f)
-            if update_layout_node(layout, "status", MOD_NAME):
-                if not args.dry_run:
-                    with open(layout_file, "w", encoding="utf-8") as f:
-                        json.dump(layout, f, indent=2)
-                print(f"Updated layout {layout_file.name}: status -> {MOD_NAME}")
-        except Exception as e:
-            print(f"Warning: Could not update layout: {e}", file=sys.stderr)
+def read_login_item(file: Path) -> dict:
+    """Empty when there is none. Someone else may own one that can't be read."""
+    try:
+        item = plistlib.loads(file.read_bytes())
+        if program_of(item):
+            return item
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, ExpatError):
+        pass
+    raise InstallError(
+        f"Can't tell which program {file} starts, so that file and the input source "
+        "helper were left as they are. To set the helper up again, remove that file "
+        "and run this again."
+    )
 
-    print("\n✅ Enhanced Workspace Status installed successfully!")
-    print("\nFeatures:")
-    print("  - Unified AI Agent Status Bar (Center):")
-    print("    • Prioritizes current active agent (Claude Code, OpenAI Codex, Google Antigravity)")
-    print("    • Expanded status for focused agent with live Model, Context %, Quota Limits, Cost/Tokens")
-    print("    • Compact indicator badges for background agents")
-    print("    • Click any agent badge to open full Quotas Dashboard (agent-quotas)")
-    print("  - IME badge: current input source via ime-watcher (LaunchAgent)")
-    return 0
 
+def program_of(login_item: object) -> Optional[Path]:
+    if not isinstance(login_item, dict):
+        return None
+    arguments = login_item.get("ProgramArguments")
+    first = arguments[0] if isinstance(arguments, list) and arguments else None
+    program = login_item.get("Program") or first
+    return Path(program) if isinstance(program, str) else None
+
+
+def input_source_helper(herdr, changes):
+    """The helper runs as long as a layout shows the status bar."""
+    if sys.platform != "darwin" or not herdr.is_the_usual_one:
+        return None
+    source, helper = herdr.home / SOURCE, herdr.home / HELPER
+    login_item = Path.home() / "Library" / "LaunchAgents" / f"{LABEL}.plist"
+    wanted = {
+        "Label": LABEL,
+        "ProgramArguments": [str(helper)],
+        "RunAtLoad": True,
+        "KeepAlive": True,
+    }
+    current = read_login_item(login_item)
+    program = program_of(current)
+    is_ours = program is not None and program.resolve() == helper
+    is_needed = herdr.read(SOURCE) is not None and any(
+        shows(herdr.read_layout(name), "enhanced-status") for name in herdr.layouts()
+    )
+    is_built = (
+        is_needed
+        and SOURCE not in changes
+        and os.access(helper, os.X_OK)
+        and helper.stat().st_mtime >= source.stat().st_mtime
+    )
+
+    def start() -> str:
+        if not is_built:
+            print("Building the input source helper...", flush=True)
+            build(source, helper)
+        login_item.parent.mkdir(parents=True, exist_ok=True)
+        login_item.write_bytes(plistlib.dumps(wanted))
+        unload()
+        started = launchctl("bootstrap", SERVICE.rpartition("/")[0], str(login_item))
+        if started.returncode:
+            raise InstallError(
+                "The input source helper didn't start: "
+                f"{started.stderr.strip()}\nTo try again, run this again."
+            )
+        return "The input source helper is running. It also starts when you log in."
+
+    def stop() -> str:
+        unload()
+        login_item.unlink(missing_ok=True)
+        helper.unlink(missing_ok=True)
+        remove_leftovers(herdr, [HELPER])
+        return "Stopped the input source helper and removed its login item."
+
+    if is_needed:
+        if program and program.exists() and not is_ours:
+            raise InstallError(
+                "The status bar may not show changes of the input source, "
+                f"because {login_item} already starts another program: {program}\n"
+                "To use the helper of this mod, remove that file and run this again."
+            )
+        if is_built and current == wanted and is_loaded():
+            return None
+        return Step("build and start the helper that watches the input source", start)
+    if is_ours or (not current and helper.exists()):
+        return Step("stop the helper that watches the input source", stop)
+    return None
+
+
+MOD = Mod(
+    source=Path(__file__).resolve().parent / "mods" / "enhanced-status",
+    place=instead_of("workspace-status", "enhanced-status"),
+    only_in_layout=True,
+    stops_unless_shown=True,
+    made_later=("ime-watcher",),
+    last_step=input_source_helper,
+)
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(run(MOD))

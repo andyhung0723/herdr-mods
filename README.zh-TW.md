@@ -9,7 +9,7 @@ Herdr Mods 幫 macOS 上的 [Herdr](https://herdr.dev/) 桌面版加上面板、
 它處理的是 coding agent 工作時你會一直看的東西：額度剩多少、git 改了什麼、哪個 CI 失敗、哪個 port 卡住。每個 mod 有自己的資料夾和安裝程式，只裝想要的就好。
 
 > [!NOTE]
-> 各 mod 資料夾裡的說明、部分安裝訊息和部分介面是繁體中文。
+> 各 mod 資料夾裡的說明和部分介面是繁體中文。
 
 ## 每個 mod 做什麼
 
@@ -76,7 +76,7 @@ Herdr Mods 幫 macOS 上的 [Herdr](https://herdr.dev/) 桌面版加上面板、
 
 ## 安裝
 
-安裝程式會改 Herdr 的版面和快捷鍵，而且[有三個沒有備份全部的檔案](#安裝程式會改什麼)。如果你改過自己的設定，請先把 `~/.config/herdr-app/layouts` 和 `~/.config/herdr-app/keys.json` 複製一份到別處。
+安裝程式會改 Herdr 的版面和快捷鍵。改到的檔案都會[留一份](#安裝程式會改什麼)，可以復原。
 
 ### 1. 下載
 
@@ -98,22 +98,16 @@ python3 herdr-git/install.py
 
 Herdr 每次啟動都會還原內建的版面，所以 mod 要放在你自己的版面裡。如果你正在用自己的版面，安裝程式就加在那裡。不是的話，就用 `main-popup`。連 `main-popup` 都沒有，它會把 `main` 複製成 `main-popup`，然後切換過去。原本的 `main` 不會變。想放在別的版面，加上 `--layout` 和版面名稱。只能用快捷鍵打開的 mod 不會動版面。
 
-`herdr-agents`、`herdr-chrome`、`herdr-sessions`、`herdr-spaces`、`herdr-status`、`herdr-tabs` 和 `herdr-wallpaper` 還不會這樣做，它們會找一個叫 `main-popup` 的版面。如果還沒有，安裝這幾個之前先建好：
+`--dry-run` 不會寫入任何東西。想一次安裝全部（`herdr-loadout` 和 `herdr-toast` 除外）：
 
 ```bash
-herdr-app do layout.clone --name main --as main-popup
-```
-
-`--dry-run` 不會寫入任何東西，只有 `herdr-spaces` 例外，它會忽略這個選項直接安裝。
-
-想一次安裝全部（`herdr-loadout` 和 `herdr-toast` 除外），先確認 Herdr 顯示的是 `main-popup` 或內建的版面。不然有些 mod 會裝進你正在用的版面，有些會裝進 `main-popup`。
-
-```bash
-python3 herdr-popup/install.py && for mod in herdr-*/; do
-  case "$mod" in herdr-popup/ | herdr-loadout/ | herdr-toast/) continue ;; esac
+for mod in herdr-*/; do
+  case "$mod" in herdr-loadout/ | herdr-toast/) continue ;; esac
   python3 "${mod}install.py"
 done
 ```
+
+如果你的版面是從[新版的 `main`](#已知限制) 複製的，`herdr-chrome` 和 `herdr-status` 通常會停下，其他的還是會裝好。
 
 `herdr-loadout` 會透過 `loadout` 指令找到你的 Agent Loadout。找不到的話，告訴它你 clone 到哪裡：
 
@@ -136,14 +130,12 @@ herdr-app do app.restart
 ### 安裝程式會改什麼
 
 - **先檢查：** 對 mod 執行 `herdr-app check`，沒過就停下。
-- **複製 mod** 到 `~/.config/herdr-app/mods/`，會取代舊的那份，包括你直接在那裡改過的內容。
-- **加進你的版面，** 並在 `keys.json` 設定快捷鍵。如果你之後自己拿掉其中一個，重裝不會加回來。
+- **複製 mod** 到 `~/.config/herdr-app/mods/`，會取代舊的那份，包括你直接在那裡改過的內容。`herdr-wallpaper` 複製的是桌布和主題，放在 `backgrounds/` 和 `themes/`。
+- **加進你的版面，** 並在 `keys.json` 設定快捷鍵。如果你之後自己拿掉其中一個，或調過外觀，重裝都不會動它。想把 mod 加回版面，用 `--layout`。沒有自己的版面時，更新 `herdr-wallpaper` 不會幫你建一個。
 - **全部改好，或完全不改。** 遇到衝突或寫入失敗，你的檔案會維持原樣。只有剛建立的 `main-popup` 會留著，內容和 `main` 一樣。
 - **改到的檔案會留一份，** 放在 `~/.config/herdr-app/backups/`，並印出[復原這次安裝](#復原)的指令。
 
-需要 `main-popup` 的那七個還沒有全部做到。有些會先複製檔案才檢查，重裝也可能把你調過的外觀改回去。備份放在 `backups/` 或 `.backups/`，但 `herdr-spaces` 完全不備份，`herdr-status` 不會備份版面，`herdr-wallpaper` 不會備份它換掉的桌布和主題。
-
-有兩個 mod 動得更多。`herdr-tabs` 還會蓋掉 Herdr 內建的 `tabs` mod，Herdr 下次啟動時會換回來。`herdr-status` 會加一個登入就啟動的背景程式，用來偵測輸入法。
+`herdr-status` 動得更多。用預設的 Herdr 資料夾時，它會加一個登入就啟動的背景程式，用來偵測輸入法。這個程式編譯或啟動失敗的話，安裝程式會說明原因，狀態列還是會裝好。復原第一次安裝時，這個程式也會一起移除。
 
 ## 快捷鍵
 
@@ -185,7 +177,9 @@ herdr-app do app.restart
 python3 herdr-git/install.py --restore ~/.config/herdr-app/backups/enhanced-git-20261229-101500-000000
 ```
 
-如果你之後改過其中的檔案，或還有別的版面在用這個 mod，它會停下。想退回好幾次安裝，從最新的開始。安裝程式建立的 `main-popup` 會留著，內容和 `main` 一樣，下次還可以用。需要 `main-popup` 的那七個還沒有這個功能。
+如果你之後改過其中的檔案，或還有別的版面在用這個 mod，它會停下。想退回好幾次安裝，從最新的開始。安裝程式建立的 `main-popup` 會留著，內容和 `main` 一樣，下次還可以用。
+
+舊版安裝程式留下的備份不能用 `--restore`，例如 `~/.config/herdr-app/.backups/` 裡的全部，請自己把檔案複製回去。
 
 ### 移除
 
@@ -230,7 +224,9 @@ python3 herdr-git/install.py --restore ~/.config/herdr-app/backups/enhanced-git-
 
 待辦（`todos.json`）和筆記（`data/scratchpad/`）會留在 `~/.config/herdr-app`，主題、桌布和備份也會留著。
 
-只想從畫面上拿掉其中一塊，可以用 `python3 herdr-sessions/install.py --uninstall` 或 `python3 herdr-quotas/install.py --remove-widget`。其他 mod 沒有這種選項。
+只想從畫面上拿掉其中一塊，可以用 `python3 herdr-sessions/install.py --remove-widget` 或 `python3 herdr-quotas/install.py --remove-widget`。其他 mod 沒有這種選項。
+
+如果你還留著以前放在這裡的 `wallpaper-carousel`，刪掉 `~/.config/herdr-app/mods/` 裡它的資料夾、版面裡的 `wallpaper-carousel-controller` 區塊，以及 `keys.json` 裡它的快捷鍵。
 
 ## 權限和資料
 
@@ -243,8 +239,9 @@ python3 herdr-git/install.py --restore ~/.config/herdr-app/backups/enhanced-git-
 
 ## 已知限制
 
-- **有三個 mod 可能不會出現。** Herdr 0.1.21 的 `main` 版面沒有位置放 `herdr-status`、`herdr-agents`，以及 `herdr-chrome` 的終端機標題列。它們的安裝程式還是會說安裝成功。
-- **有六個 mod 只認得 `main-popup` 這個版面名稱：** `herdr-agents`、`herdr-chrome`、`herdr-spaces`、`herdr-status`、`herdr-tabs` 和 `herdr-wallpaper`。其他安裝程式都可以加 `--layout`。
+- **Herdr 0.1.21 的 `main` 版面放不下 `herdr-chrome` 和 `herdr-status`。** 裡面沒有時鐘和狀態列的位置，所以它們的安裝程式會停下，什麼都不改。如果你的其他版面已經在用，就只更新 mod。從舊版 `main` 複製來的版面可以用，例如 0.1.11 的。[Workspace 檢視](herdr-spaces/WORKSPACE.md)需要這兩個 mod。
+- **`herdr-spaces` 會占用搜尋欄的位置。** Herdr 0.1.21 的搜尋欄在側邊欄，裝了之後要用 `Cmd+Shift+P` 打開搜尋。
+- **`herdr-chrome` 不會把它的終端機標題列放進版面，** 只會複製 `glass-pane` 這個 mod。Herdr 內建的標題列會顯示 git 分支，我們的沒有。
 - **沒有裝 `herdr-tabs` 的話，服務、Spectra 和待辦不會有按鈕。** Herdr 自己的分頁列只有內建面板的按鈕。快捷鍵不受影響。
 - **額度和狀態列只認得兩個 Claude Code 帳號，** 也就是 `~/.claude` 和 `~/.claude-work`，Codex 只認得 `~/.codex`。`herdr-sessions` 會找出所有以 `~/.claude` 或 `~/.codex` 開頭的資料夾。
 - **額度數字可能會失效，** 例如 Claude Code、Codex 或 Antigravity 改變回報用量的方式時。
@@ -255,11 +252,11 @@ python3 herdr-git/install.py --restore ~/.config/herdr-app/backups/enhanced-git-
 | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `herdr-*/mods/<name>/`    | Mod 本身：`mod.json`、`main.js`、輔助程式和圖示                                                                                                                      |
 | `herdr-*/install.py`      | 安裝程式                                                                                                                                                             |
-| `mod_installer.py`        | 大部分安裝程式共用的程式                                                                                                                                             |
+| `mod_installer.py`        | 安裝程式共用的程式                                                                                                                                                   |
 | `herdr-*/tests/`          | 測試                                                                                                                                                                 |
 | `icons/`、`programs.json` | Agent 的圖示，以及哪個程式用哪個圖示。沒有安裝程式會複製它們，要自己把圖示放進 `~/.config/herdr-app/custom-icons/`，再把內容加進 `~/.config/herdr-app/programs.json` |
 | `themes/`                 | Liquid Glass 主題                                                                                                                                                    |
-| `tests/`                  | 檢查兩份 README 彼此一致，也和 mod 一致                                                                                                                              |
+| `tests/`                  | 安裝程式和兩份 README 的檢查                                                                                                                                         |
 
 ## 開發
 

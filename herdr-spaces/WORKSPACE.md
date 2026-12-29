@@ -1,16 +1,22 @@
 # Workspace 導覽
 
-此整合套用至已有 enhanced-spaces、enhanced-agents、glass-pane、enhanced-tabs 與 agent-sessions 的個人 main-popup 布局。沿用既有 theme 與快捷鍵，會將背景改為深色不透明。從 repo 根目錄執行。
+把你的版面換成 Workspace 檢視：側邊欄上方多一排切換，可以看 Workspace、Activity 或 Sessions。主題和快捷鍵不變，背景會改成深色不透明。
+
+先裝好 `herdr-agents`、`herdr-spaces`、`herdr-sessions`、`herdr-tabs`、`herdr-status` 和 `herdr-chrome`，都放在同一個版面。少了哪個，安裝程式會列出要執行的指令，不會改任何東西。Herdr 0.1.21 的 `main` 版面放不下 `herdr-status` 和 `herdr-chrome`，所以從它複製來的版面不能用。
+
+在 repo 根目錄執行：
 
 ```sh
 python3 herdr-spaces/install_workspace.py --dry-run
 python3 herdr-spaces/install_workspace.py
 ```
 
-每次只備份和更新有差異的檔案。還原時使用安裝輸出的備份路徑，先加 --dry-run 預覽。若要撤回連續多次更新，從最新一份開始逆序還原。
+只會改版面檔，不會順便更新 mod。已經是 Workspace 檢視的話，什麼都不改，你調過的外觀也會留著。
+
+想復原，用安裝後印出的那行指令，加上 `--dry-run` 可以先看會改什麼：
 
 ```sh
-python3 herdr-spaces/install_workspace.py --restore "$HOME/.config/herdr-app/.backups/workspace_<timestamp>" --dry-run
+python3 herdr-spaces/install_workspace.py --restore "$HOME/.config/herdr-app/backups/workspace-view-<timestamp>" --dry-run
 ```
 
 ## 操作
@@ -29,12 +35,12 @@ python3 herdr-spaces/install_workspace.py --restore "$HOME/.config/herdr-app/.ba
 - 停留 180ms 才由本機 Python 3 執行 `pane_map.py`。透過 `hc connect` 的唯讀 `doc.get` 取得該機器的 `herdr-app` 文件，遠端使用已設定的 machine。只把目標分頁的方向、權重和 Pane ID 回傳給 UI，不儲存文件、不讀終端畫面。
 - 依 Core 的 row、column 與相對權重繪製，反映分割結構，不包含實際像素間距或終端內容。卡片是懸停時的快照，重排或調整尺寸後重新懸停即可刷新。
 - 需能從 Herdr 的執行環境找到 `python3` 與 `hc`。讀取逾時、文件超過 2 MiB、未知格式、格子過小或 Pane 清單不一致時，請使用原本的展開清單。Core 文件格式可能隨版本變動。
-- 安裝器同時管理 `mods/enhanced-spaces/pane_map.py`。還原首次安裝的備份會移除該次新增、且事後未修改的 helper。
+- `pane_map.py` 跟著 `herdr-spaces/install.py` 一起安裝和更新。
 
 ## 驗證
 
 ```sh
 node --experimental-vm-modules --test herdr-{agents,chrome,spaces,tabs}/tests/*.test.mjs
 python3 -B -m unittest discover -s herdr-spaces/tests
-herdr-app status
+python3 -B tests/test_special_installers.py WorkspaceView
 ```
