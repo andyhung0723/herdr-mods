@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
+import { DAY, HOUR, MINUTE, pretendComputer } from "../../tests/pretend-computer.mjs";
 
 const MOCK_SONG_ACTIVE = {
   active: true,
@@ -34,16 +34,36 @@ const MOCK_CLAUDE_STATUSLINE = {
   },
 };
 
-const MOCK_CODEX_CONFIG = `
-model = "gpt-6.1-sol"
-model_reasoning_effort = "medium"
-`;
+const quota = (used, resetsIn, minutes) => {
+  const resetsAt = Date.now() + resetsIn;
+  return { minutes, used, resetsAt, endsAt: resetsAt };
+};
 
-const MOCK_ANTIGRAVITY_SETTINGS = JSON.stringify({
-  model: "Gemini 3.8 Flash (Medium)",
-});
+const MOCK_LIMITS = {
+  claude: [],
+  codex: [
+    {
+      name: "",
+      folder: "/Users/dev/.codex",
+      folders: ["/Users/dev/.codex"],
+      usedAt: 1,
+      windows: [quota(36, 10 * HOUR, 10080)],
+      model: "gpt-6.1-sol",
+      effort: "medium",
+      tokensToday: 142000,
+    },
+  ],
+  antigravity: {
+    groups: [{ name: "Gemini Models", label: "Gemini", active: true, windows: [quota(15, HOUR, 300), quota(20, DAY, 10080)] }],
+    model: "Gemini 3.8 Flash",
+    effort: "Medium",
+    due: false,
+  },
+  codexTerminal: null,
+};
 
-const STATUSLINE = "/Users/dev/.cache/team-monitor/claude-statusline-input.json";
+const STATUSLINE = "/Users/dev/.cache/herdr/claude-statusline.json";
+const QUOTA_WINDOW = "mods/agent-quotas/mod.json";
 
 async function harness({
   mockSong = MOCK_SONG_ACTIVE,
@@ -53,19 +73,21 @@ async function harness({
   files = {},
   claudeSubagents = null,
   windowState = { platform: "macos", visible: true },
+  limits = MOCK_LIMITS,
+  hasQuotaWindow = true,
+  computer = null, // reads the numbers for real, instead of `limits`
 } = {}) {
   const events = [];
   const renderedElements = [];
 
   const defaultFiles = {
     [STATUSLINE]: JSON.stringify(MOCK_CLAUDE_STATUSLINE),
-    "/Users/dev/.codex/config.toml": MOCK_CODEX_CONFIG,
-    "/Users/dev/.gemini/antigravity-cli/settings.json": MOCK_ANTIGRAVITY_SETTINGS,
+    ...(hasQuotaWindow && { [`/Users/dev/.config/herdr-app/${QUOTA_WINDOW}`]: "{}" }),
     ...files,
   };
 
   const api = {
-    home: () => "/Users/dev",
+    home: () => computer?.home ?? "/Users/dev",
     appHome: () => "/Users/dev/.config/herdr-app",
     spaces: () => [{ active: true, machine: "This computer", branch: "main" }],
     agents: () => [{ address: "t1", status: "working" }, { address: "t2", status: "idle" }],
@@ -93,7 +115,7 @@ async function harness({
       if (path in defaultFiles) {
         return defaultFiles[path];
       }
-      return null;
+      return computer?.read(path) ?? null;
     },
     exec: async (cmd, args = []) => {
       events.push(["exec", cmd, args]);
@@ -107,27 +129,8 @@ async function harness({
         if (args.includes("--action") && args[args.indexOf("--action") + 1] === "toggle") {
           return { code: 0, stdout: JSON.stringify({ ok: true }), stderr: "" };
         }
-        if (args[0] && args[0].endsWith("codex_limits.py")) {
-          return {
-            code: 0,
-            stdout: JSON.stringify({
-              usedPercent: 36,
-              resetsAt: Math.floor(Date.now() / 1000) + 36000,
-              resetCredits: 0,
-            }),
-            stderr: "",
-          };
-        }
-        if (args[0] && args[0].endsWith("antigravity_limits.py")) {
-          return {
-            code: 0,
-            stdout: JSON.stringify({
-              model: "Gemini 3.8 Flash (Medium)",
-              fiveHour: { percent: 15, remainingPercent: 85, resetTime: "2026-11-12T06:56:32Z" },
-              weekly: { percent: 20, remainingPercent: 80, resetTime: "2026-11-15T03:05:09Z" },
-            }),
-            stderr: "",
-          };
+        if (args[0] === "/Users/dev/.config/herdr-app/mods/enhanced-status/agent_limits.py") {
+          return computer ? computer.exec(cmd, args) : { code: 0, stdout: JSON.stringify(limits), stderr: "" };
         }
         if (args[0] && args[0].endsWith("claude_subagents.py") && claudeSubagents) {
           return {
@@ -137,14 +140,11 @@ async function harness({
           };
         }
       }
-      if (cmd === "sqlite3") {
-        return { code: 0, stdout: "142000\n", stderr: "" };
-      }
       return { code: 0, stdout: "", stderr: "" };
     },
   };
 
-  const context = vm.createContext({});
+  const context = vm.createContext({ Date: { now: () => Date.now() } });
   const synthetic = (values) =>
     new vm.SyntheticModule(
       Object.keys(values),
@@ -184,6 +184,7 @@ async function harness({
           else target._children.push(c);
           return proxy;
         };
+        if (prop === "children") return (all) => { target._children.push(...all); return proxy; };
         if (prop === "tooltip") return (tip) => { target._tooltip = tip; return proxy; };
         if (prop === "on_click") return (fn) => { target._onClick = fn; return proxy; };
         if (prop === "on_size_change") return (fn) => { target._onSizeChange = fn; return proxy; };
@@ -883,53 +884,56 @@ test("status bar auto-scrolls ping-pong when overflowing, pauses on hover, suppo
   assert.equal(view.scrollOffset, 0, "Should reset scrollOffset when content fits");
 });
 
-const CORE_TERMINALS = "/Users/dev/.local/state/herdr-core/default/terminals.json";
-const inHours = (n) => Math.floor(Date.now() / 1000) + n * 3600;
+const CORE_TERMINALS = ".local/state/herdr-core/default/terminals.json";
+const terminalsWith = (pids) => ({
+  terminals: Object.fromEntries(
+    Object.entries(pids).map(([address, pid]) => [address, { address, state: "live", foreground: { pid } }]),
+  ),
+});
 
-function statusline(account, session, { model, ctx, fiveHour, resetsAt = inHours(2) }) {
-  return JSON.stringify({
-    session_id: session,
-    transcript_path: `/Users/dev/${account}/projects/x/${session}.jsonl`,
-    cwd: `/Users/dev/${session}`,
-    model: { display_name: model },
-    context_window: { used_percentage: ctx, total_input_tokens: 1000 },
-    rate_limits: { five_hour: { used_percentage: fiveHour, resets_at: resetsAt } },
-  });
+function claudeIn(view) {
+  const { claude } = view.agentStatus;
+  return { ...claude, fiveHourPercent: claude.limits.find(({ label }) => label === "5h")?.percent ?? null };
 }
 
-async function sessionsHarness() {
+async function sessionsHarness(t) {
   const focus = { pane: "p1", terminal: "t1", agent: null, cwd: "/Users/dev" };
-  const files = {
-    [CORE_TERMINALS]: JSON.stringify({
-      terminals: {
-        a: { address: "t1", state: "live", foreground: { pid: 11 } },
-        b: { address: "t2", state: "live", foreground: { pid: 22 } },
-        c: { address: "t3", state: "live", foreground: { pid: 33 } },
-      },
-    }),
-    "/Users/dev/.claude-work/sessions/11.json": JSON.stringify({ pid: 11, sessionId: "work-a", cwd: "/Users/dev/work-a" }),
-    "/Users/dev/.claude/sessions/22.json": JSON.stringify({ pid: 22, sessionId: "home-b", cwd: "/Users/dev/home-b" }),
-    "/Users/dev/.claude-work/sessions/33.json": JSON.stringify({ pid: 33, sessionId: "work-c", cwd: "/Users/dev/work-c" }),
-  };
+  const computer = pretendComputer(t);
+  computer.write(CORE_TERMINALS, terminalsWith({ t1: 11, t2: 22, t3: 33 }));
+  const session = (folder, pid, sessionId) =>
+    computer.write(`${folder}/sessions/${pid}.json`, { pid, sessionId, cwd: `/Users/dev/${sessionId}` });
+  for (const folder of [".claude", ".claude-work"]) computer.claude(folder);
+  session(".claude-work", 11, "work-a");
+  session(".claude", 22, "home-b");
+  session(".claude-work", 33, "work-c");
   const panes = [{ pane: "p1", app: "claude-code", title: "Claude Code", focused: true, program: { name: "claude" } }];
-  const { View, cx, setFile } = await harness({ focused: focus, panes, files });
+  const { View, cx } = await harness({ focused: focus, panes, computer });
   const view = new View();
   view.init({}, cx);
   await view.pollAgentStatus(cx);
-  const write = async (...args) => {
-    setFile(STATUSLINE, statusline(...args));
+  let apiTime = 0;
+  const write = async (folder, name, { model, ctx, fiveHour, resetsAt = 2 * HOUR }) => {
+    computer.statusline({
+      apiTime: (apiTime += 1000),
+      folder,
+      session: name,
+      five: [fiveHour, resetsAt],
+      cwd: `/Users/dev/${name}`,
+      model: { display_name: model },
+      context_window: { used_percentage: ctx, total_input_tokens: 1000 },
+    });
     await view.pollAgentStatus(cx);
   };
   const look = async (terminal) => {
     focus.terminal = terminal;
     await view.followFocus(cx);
-    return view.agentStatus.claude;
+    return claudeIn(view);
   };
-  return { view, cx, panes, write, look, setFile };
+  return { view, cx, panes, write, look, computer, session };
 }
 
-test("Claude pill stays on the focused session when another session writes the shared statusline", async () => {
-  const { write, look } = await sessionsHarness();
+test("Claude pill stays on the focused session when another session writes the shared statusline", async (t) => {
+  const { write, look } = await sessionsHarness(t);
   await write(".claude-work", "work-a", { model: "Opus", ctx: 40, fiveHour: 30 });
   await write(".claude", "home-b", { model: "Sonnet", ctx: 70, fiveHour: 4 });
 
@@ -945,91 +949,239 @@ test("Claude pill stays on the focused session when another session writes the s
   );
 });
 
-test("Claude session that has not reported yet shows its own path and account quota only", async () => {
-  const { write, look } = await sessionsHarness();
+test("Claude session that has not reported yet shows its own path and account quota only", async (t) => {
+  const { write, look } = await sessionsHarness(t);
   await write(".claude-work", "work-a", { model: "Opus", ctx: 40, fiveHour: 30 });
   await write(".claude", "home-b", { model: "Sonnet", ctx: 70, fiveHour: 4 });
 
   const quiet = await look("t3");
   assert.deepEqual(
     [quiet.model, quiet.contextPercent, quiet.fiveHourPercent, quiet.cwd],
-    ["Claude", null, 30, "/Users/dev/work-c"],
+    [undefined, null, 30, "/Users/dev/work-c"],
   );
 });
 
-test("Claude quota is shared by the account", async () => {
-  const { write, look } = await sessionsHarness();
+test("Claude quota is shared by the account", async (t) => {
+  const { write, look } = await sessionsHarness(t);
   await write(".claude-work", "work-a", { model: "Opus", ctx: 40, fiveHour: 30 });
   await write(".claude-work", "work-c", { model: "Opus", ctx: 10, fiveHour: 35 });
   assert.equal((await look("t1")).fiveHourPercent, 35);
   assert.equal((await look("t1")).contextPercent, 40);
 });
 
-test("Claude quota is hidden once its window has reset", async () => {
-  const { write, look } = await sessionsHarness();
-  await write(".claude-work", "work-a", { model: "Opus", ctx: 40, fiveHour: 90, resetsAt: inHours(-1) });
+test("Claude quota is hidden once its window has reset", async (t) => {
+  const { write, look } = await sessionsHarness(t);
+  await write(".claude-work", "work-a", { model: "Opus", ctx: 40, fiveHour: 90, resetsAt: -HOUR });
   const claude = await look("t1");
   assert.deepEqual([claude.fiveHourPercent, claude.contextPercent], [null, 40]);
 });
 
-test("Claude badge keeps the last viewed session while a shell is focused", async () => {
-  const { view, cx, panes, write, look } = await sessionsHarness();
+test("Claude badge keeps the last viewed session while a shell is focused", async (t) => {
+  const { view, cx, panes, write, look } = await sessionsHarness(t);
   await write(".claude-work", "work-a", { model: "Opus", ctx: 40, fiveHour: 30 });
   await look("t1");
   panes[0] = { pane: "p1", focused: true, program: { name: "zsh", shell: true } };
   await look("t9");
   await write(".claude", "home-b", { model: "Sonnet", ctx: 70, fiveHour: 4 });
-  assert.equal(view.agentStatus.claude.fiveHourPercent, 30);
+  assert.equal(claudeIn(view).fiveHourPercent, 30);
 });
 
-test("an idle Claude session rewriting old numbers does not lower the account quota", async () => {
-  const { write, look } = await sessionsHarness();
-  const resetsAt = inHours(2);
+test("an idle Claude session rewriting old numbers does not lower the account quota", async (t) => {
+  const { write, look } = await sessionsHarness(t);
+  const resetsAt = 2 * HOUR;
   await write(".claude-work", "work-a", { model: "Opus", ctx: 40, fiveHour: 7, resetsAt });
   await write(".claude-work", "work-c", { model: "Opus", ctx: 16, fiveHour: 2, resetsAt });
   assert.equal((await look("t3")).fiveHourPercent, 7);
   assert.equal((await look("t3")).contextPercent, 16);
 
-  await write(".claude-work", "work-a", { model: "Opus", ctx: 41, fiveHour: 1, resetsAt: inHours(6) });
+  await write(".claude-work", "work-a", { model: "Opus", ctx: 41, fiveHour: 1, resetsAt: 6 * HOUR });
   assert.equal((await look("t3")).fiveHourPercent, 1);
 });
 
-test("cached Claude quota comes from the account's most recently fetched config", async () => {
-  const { look, setFile } = await sessionsHarness();
-  const cached = (fetchedAtMs, utilization) =>
-    JSON.stringify({ cachedUsageUtilization: { fetchedAtMs, utilization: { five_hour: { utilization, resets_at: new Date(Date.now() + 3_600_000).toISOString() } } } });
-  setFile("/Users/dev/.claude.json", cached(1000, 88));
-  setFile("/Users/dev/.claude/.claude.json", cached(2000, 6));
-  setFile("/Users/dev/.claude-work/.claude.json", cached(3000, 50));
+test("cached Claude quota comes from the account's most recently fetched config", async (t) => {
+  const { look, computer } = await sessionsHarness(t);
+  computer.claude(".claude", { five: [88, HOUR], at: -2 * MINUTE });
+  computer.write(".claude.json", computer.read(`${computer.home}/.claude/.claude.json`));
+  computer.claude(".claude", { five: [6, HOUR], at: -MINUTE });
+  computer.claude(".claude-work", { five: [50, HOUR] });
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 31_000 });
   assert.equal((await look("t2")).fiveHourPercent, 6);
 });
 
-function countWithRealSqlite(sql, schema) {
-  const args = [":memory:", schema, sql];
-  const res = spawnSync("sqlite3", args, { env: { ...process.env, TZ: "Asia/Taipei" }, encoding: "utf8" });
-  assert.equal(res.status, 0, res.stderr);
-  return Number(res.stdout.trim().split(/[|,]/)[0]);
+test("a Claude account in any ~/.claude folder is recognized", async (t) => {
+  const { look, computer, session, view, cx } = await sessionsHarness(t);
+  computer.write(CORE_TERMINALS, terminalsWith({ t1: 11, t4: 44 }));
+  computer.claude(".claude-client", { five: [12, HOUR] });
+  session(".claude-client", 44, "client-d");
+  await look("t1");
+  computer.statusline({ folder: ".claude", five: [1, HOUR] });
+  const claude = await look("t4");
+  assert.deepEqual([claude.fiveHourPercent, claude.cwd], [12, "/Users/dev/client-d"]);
+  assert.match(findElementById(view.render(cx), "agent-status-claude-expanded")._tooltip, /^Claude Code · client\n/);
+});
+
+const codexPane = [{ pane: "p1", app: "codex", focused: true, program: { name: "codex" } }];
+
+/** Two Codex terminals. The programs in them have to exist, so this test and what started it pose as them. */
+async function codexHarness(t, { accounts = [".codex", ".codex-work"], ...options } = {}) {
+  const computer = pretendComputer(t);
+  const settings = {
+    ".codex": { week: [34, 4 * DAY], model: "gpt-6.1-sol", effort: "medium" },
+    ".codex-work": { week: [55, DAY], model: "gpt-6.1-sol-pro", effort: "high", at: -HOUR },
+  };
+  for (const folder of accounts) computer.codex(folder, settings[folder]);
+  computer.write(CORE_TERMINALS, terminalsWith({ mine: process.pid, work: process.ppid }));
+  const opened = (files) => {
+    computer.write("lsof.txt", files.map(([pid, file]) => `p${pid}\nf12\nn${computer.home}/${file}\n`).join(""));
+    computer.program("lsof", `cat "${computer.home}/lsof.txt"`);
+  };
+  opened([[process.pid, ".codex/state_5.sqlite"], [process.ppid, ".codex-work/state_5.sqlite"]]);
+
+  const focus = { pane: "p1", terminal: "mine", agent: null };
+  const panes = [...codexPane];
+  const { View, cx, events } = await harness({ focused: focus, panes, computer, ...options });
+  const view = new View();
+  view.init({}, cx);
+  await view.pollAgentStatus(cx);
+  const pill = (id = "agent-status-codex-expanded") => {
+    const element = findElementById(view.render(cx), id);
+    return element && { text: collectAllText(element).join(" "), tip: element._tooltip, click: element._onClick };
+  };
+  const look = async (terminal) => {
+    focus.terminal = terminal;
+    await view.followFocus(cx);
+    return pill();
+  };
+  return { view, cx, events, computer, opened, panes, look, pill };
 }
 
-const LOCAL_MIDNIGHT = "unixepoch('now', 'localtime', 'start of day', 'utc')";
-const THREADS = `CREATE TABLE threads(id, tokens_used, updated_at);
-  INSERT INTO threads VALUES ('today', 10, ${LOCAL_MIDNIGHT} + 1), ('yesterday', 100, ${LOCAL_MIDNIGHT} - 1);`;
-const CONVERSATIONS = `CREATE TABLE conversation_summaries(conversation_id, step_count, last_modified_time);
-  INSERT INTO conversation_summaries VALUES
-    ('today', 10, datetime(${LOCAL_MIDNIGHT} + 1, 'unixepoch') || '.824095+00:00'),
-    ('yesterday', 100, datetime(${LOCAL_MIDNIGHT} - 1, 'unixepoch') || '.824095+00:00');`;
+test("the Codex pill shows the account of the focused terminal", async (t) => {
+  const { look } = await codexHarness(t);
+  const mine = await look("mine");
+  assert.equal(mine.text, "gpt-6.1-sol medium · 7d 34%");
+  const work = await look("work");
+  assert.equal(work.text, "gpt-6.1-sol-pro high · 7d 55%");
+  assert.match(work.tip, /^Codex · work · gpt-6\.1-sol-pro \(high\)\n7-Day Limit: 55% used/);
+  assert.match(mine.tip, /^Codex · gpt-6\.1-sol \(medium\)\n/);
+});
 
-test("today's usage starts at local midnight, not UTC midnight", async () => {
-  const { collector, events } = await harness();
-  await collector.getLiveCodexStatus();
-  await collector.getLiveAntigravityStatus();
+test("the account of a Codex terminal is looked up once", async (t) => {
+  const { look, view, cx, computer } = await codexHarness(t);
+  for (const terminal of ["mine", "work", "mine", "work"]) await look(terminal);
+  await view.pollAgentStatus(cx);
+  assert.deepEqual(computer.started(), ["lsof", "lsof"]);
+});
 
-  const queries = events.filter((e) => e[0] === "exec" && e[1] === "sqlite3").map((e) => e[2].at(-1));
-  const threads = queries.find((sql) => sql.includes("FROM threads"));
-  const conversations = queries.find((sql) => sql.includes("FROM conversation_summaries"));
+test("a Codex terminal whose account can't be told shows no quota", async (t) => {
+  const { look, opened, pill, panes, view, cx } = await codexHarness(t);
+  opened([]);
+  const unknown = await look("work");
+  assert.equal(unknown.text, "Codex");
+  assert.doesNotMatch(unknown.tip, /%|gpt/);
 
-  assert.equal(countWithRealSqlite(threads, THREADS), 10);
-  assert.equal(countWithRealSqlite(conversations, CONVERSATIONS), 10);
+  panes[0] = { pane: "p1", focused: true, program: { name: "zsh", shell: true } };
+  await view.followFocus(cx);
+  assert.equal(pill("agent-badge-codex").text, "34%");
+});
+
+test("with one Codex account there is nothing to look up", async (t) => {
+  const { pill, computer } = await codexHarness(t, { accounts: [".codex-work"] });
+  assert.equal(pill().text, "gpt-6.1-sol-pro high · 7d 55%");
+  assert.doesNotMatch(pill().tip, /work/);
+  assert.deepEqual(computer.started(), []);
+});
+
+test("the Codex badge stays on the last viewed terminal", async (t) => {
+  const { look, panes, pill, view, cx } = await codexHarness(t);
+  await look("work");
+  panes[0] = { pane: "p1", focused: true, program: { name: "zsh", shell: true } };
+  await look("shell");
+  await view.pollAgentStatus(cx);
+  assert.equal(pill("agent-badge-codex").text, "55%");
+});
+
+test("a Codex plan with a 5-hour window shows both limits", async (t) => {
+  const { computer, view, cx, pill } = await codexHarness(t, { accounts: [".codex"] });
+  computer.codex(".codex", { five: [21, HOUR], week: [35, DAY], at: MINUTE });
+  computer.statusline({ five: [1, HOUR] });
+  await view.pollAgentStatus(cx);
+  assert.equal(pill().text, "gpt-6.1-sol medium · 5h 21% · 7d 35%");
+});
+
+test("nothing is guessed when the numbers and models aren't known", async (t) => {
+  const { computer, view, cx } = await codexHarness(t, { accounts: [] });
+  computer.codex(".codex");
+  computer.write(".gemini/antigravity-cli/settings.json", {});
+  computer.claude(".claude");
+  computer.statusline({ session: "b", folder: ".claude" });
+  await view.pollAgentStatus(cx);
+  const bar = findElementById(view.render(cx), "unified-agent-statusbar");
+  assert.deepEqual(collectAllText(bar), ["Claude", "Codex", "AGY"]);
+});
+
+test("a tool that isn't on this computer has no badge", async (t) => {
+  const { view, cx } = await codexHarness(t);
+  const bar = findElementById(view.render(cx), "unified-agent-statusbar");
+  assert.deepEqual(bar._children.map((pill) => pill._id), ["agent-status-codex-expanded"]);
+});
+
+test("the status bar never starts Codex, and asks Antigravity in the background once in 5 minutes", async (t) => {
+  const { computer, view, cx, pill } = await codexHarness(t, { accounts: [".codex"] });
+  computer.codexAnswers({ ".codex": 99 });
+  computer.antigravity({ five: 12, waits: true });
+  computer.statusline({ five: [1, HOUR] });
+  await view.pollAgentStatus(cx);
+  assert.equal(pill("agent-badge-antigravity").text, "AGY", "the other pills don't wait for it");
+
+  computer.letAnswer();
+  for (let polls = 0; polls < 200 && pill("agent-badge-antigravity").text === "AGY"; polls++) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    computer.statusline({ five: [1, HOUR], apiTime: 2000 + polls });
+    await view.pollAgentStatus(cx);
+  }
+  assert.equal(pill("agent-badge-antigravity").text, "12%");
+  assert.deepEqual(computer.started(), ["agy"]);
+});
+
+test("the numbers are only read again after an answer or 30 seconds", async (t) => {
+  const { computer, view, cx, events } = await codexHarness(t, { accounts: [".codex"] });
+  const reads = () => events.filter((e) => e[0] === "exec" && e[2][0].endsWith("agent_limits.py")).length;
+  computer.claude(".claude");
+  computer.statusline({ five: [1, HOUR] });
+  await view.pollAgentStatus(cx);
+  const before = reads();
+  for (let polls = 0; polls < 3; polls++) await view.pollAgentStatus(cx);
+  assert.equal(reads(), before);
+  computer.statusline({ five: [2, HOUR], apiTime: 2000 });
+  await view.pollAgentStatus(cx);
+  assert.equal(reads(), before + 1);
+  assert.equal(claudeIn(view).fiveHourPercent, 2);
+
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 31_000 });
+  await view.pollAgentStatus(cx);
+  assert.equal(reads(), before + 2);
+});
+
+test("without herdr-quotas the numbers are there but can't be clicked", async () => {
+  for (const hasQuotaWindow of [true, false]) {
+    for (const app of ["claude-code", "codex", "antigravity"]) {
+      const { View, cx } = await harness({
+        focused: { pane: "p1", terminal: "t1" },
+        panes: [{ pane: "p1", app, focused: true }],
+        hasQuotaWindow,
+      });
+      const view = new View();
+      view.init({}, cx);
+      await view.pollAgentStatus(cx);
+      const pills = findElementById(view.render(cx), "unified-agent-statusbar")._children;
+      assert.equal(pills.length, 3);
+      for (const pill of pills) {
+        assert.match(collectAllText(pill).join(" "), /\d%/);
+        assert.equal(Boolean(pill._onClick), hasQuotaWindow, pill._id);
+        assert.equal(/click/i.test(pill._tooltip), hasQuotaWindow, pill._id);
+      }
+    }
+  }
 });
 
 test("status bar timers do nothing while the window is hidden", async () => {

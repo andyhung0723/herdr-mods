@@ -1,43 +1,16 @@
 // Agent status collector for Claude Code, Codex, and Antigravity
 import { home, readTextFile, exec, appHome } from "herdr";
 
-let codexCache = { data: null, timestamp: 0 };
-let agyCache = { data: null, timestamp: 0 };
-const CACHE_TTL_MS = 30_000;
-
-const STATUSLINE = ".cache/team-monitor/claude-statusline-input.json";
+const STATUSLINE = ".cache/herdr/claude-statusline.json";
 const CORE_TERMINALS = ".local/state/herdr-core/default/terminals.json";
-const CLAUDE_ACCOUNTS = [".claude-work", ".claude"];
+const READ_LIMITS_EVERY_MS = 30_000;
+const LOOK_AGAIN_AFTER_MS = 10_000;
 
-export function formatTimeRemaining(isoOrTimestamp) {
-  if (!isoOrTimestamp) return null;
-  const target =
-    typeof isoOrTimestamp === "number"
-      ? (isoOrTimestamp < 1e11 ? isoOrTimestamp * 1000 : isoOrTimestamp)
-      : !isNaN(Number(isoOrTimestamp)) && String(isoOrTimestamp).length <= 10
-      ? Number(isoOrTimestamp) * 1000
-      : new Date(isoOrTimestamp).getTime();
-
-  const now = Date.now();
-  const diffMs = target - now;
-  if (diffMs <= 0) return "Resets soon";
-  const hours = Math.floor(diffMs / (1000 * 60 * 60));
-  const mins = Math.floor((diffMs % (1000 * 60 * 60)) / (1000 * 60));
-  if (hours >= 24) {
-    const days = Math.floor(hours / 24);
-    const remHours = hours % 24;
-    return `in ${days}d ${remHours}h`;
-  }
-  if (hours > 0) return `in ${hours}h ${mins}m`;
-  return `in ${mins}m`;
-}
-
-export function formatTokenCount(num) {
-  if (!num || isNaN(num)) return "0";
-  if (num >= 1_000_000_000) return (num / 1_000_000_000).toFixed(1) + "B";
-  if (num >= 1_000_000) return (num / 1_000_000).toFixed(1) + "M";
-  if (num >= 1_000) return (num / 1_000).toFixed(1) + "k";
-  return String(num);
+function formatTimeRemaining(ms) {
+  const hours = Math.floor(ms / 3_600_000);
+  const mins = Math.floor((ms % 3_600_000) / 60_000);
+  if (hours >= 24) return `in ${Math.floor(hours / 24)}d ${hours % 24}h`;
+  return hours > 0 ? `in ${hours}h ${mins}m` : `in ${mins}m`;
 }
 
 export function formatEffort(effort) {
@@ -316,374 +289,203 @@ async function readJson(path) {
   }
 }
 
-const accountOf = (transcriptPath) => transcriptPath?.split("/projects/")[0];
-
-// Idle sessions keep rewriting the numbers from their last request. Usage only
-// grows until the window resets, so the higher one is the newer one.
-function latestLimit(known, next) {
-  if (!known || !next) return next ?? known;
-  if (known.resets_at !== next.resets_at) return known.resets_at > next.resets_at ? known : next;
-  return known.used_percentage > next.used_percentage ? known : next;
-}
-
 // Every Claude session overwrites the same statusline file, so keep the last
 // report of each one. Lives on globalThis to survive a mod reload.
 async function rememberStatusline() {
-  const seen = (globalThis.enhancedStatusClaude ??= { latest: null, sessions: new Map(), limits: new Map() });
+  const seen = (globalThis.enhancedStatusClaude ??= { latest: null, sessions: new Map() });
   const live = await readJson(`${home()}/${STATUSLINE}`);
   if (!live) return seen;
   seen.latest = live;
   if (live.session_id) seen.sessions.set(live.session_id, live);
-  if (live.rate_limits && live.transcript_path) {
-    const account = accountOf(live.transcript_path);
-    const known = seen.limits.get(account);
-    seen.limits.set(account, {
-      five_hour: latestLimit(known?.five_hour, live.rate_limits.five_hour),
-      seven_day: latestLimit(known?.seven_day, live.rate_limits.seven_day),
-    });
-  }
   return seen;
 }
 
+async function runLimits(...options) {
+  const script = `${appHome()}/mods/enhanced-status/agent_limits.py`;
+  const { code, stdout, stderr } = await exec("python3", [script, ...options]);
+  if (code !== 0) throw new Error(stderr);
+  return JSON.parse(stdout);
+}
+
+const limits = { data: null, readAt: 0, answer: null, reading: null, isAsking: false };
+
+// Every account with its quotas. Read again when Claude has answered, because only
+// an answer brings new numbers. A failed read leaves the numbers of the last one.
+async function readLimits(live) {
+  const answer = JSON.stringify([live?.session_id, live?.cost?.total_api_duration_ms, live?.rate_limits]);
+  if (answer !== limits.answer || Date.now() - limits.readAt >= READ_LIMITS_EVERY_MS) {
+    Object.assign(limits, { answer, readAt: Date.now() });
+    limits.reading = runLimits().then(
+      (data) => {
+        limits.data = data;
+        if (data.antigravity?.due) askAntigravity();
+      },
+      () => {}
+    );
+  }
+  await limits.reading;
+  return limits.data ?? { claude: [], codex: [], antigravity: null };
+}
+
+// Takes seconds, so nothing waits for it
+async function askAntigravity() {
+  if (limits.isAsking) return;
+  limits.isAsking = true;
+  try {
+    limits.data = await runLimits("--ask", "antigravity");
+  } catch {
+  } finally {
+    limits.isAsking = false;
+  }
+}
+
+async function foregroundPid(terminal) {
+  if (!terminal) return null;
+  const core = await readJson(`${home()}/${CORE_TERMINALS}`);
+  const found = Object.values(core?.terminals ?? {}).find((t) => t.address === terminal && t.state === "live");
+  return found?.foreground?.pid ?? null;
+}
+
+const lastUsed = (accounts) =>
+  accounts.reduce((last, account) => (last && last.usedAt >= account.usedAt ? last : account), null);
+
+const WINDOW_NAMES = { 300: ["5h", "5-Hour"], 10080: ["7d", "7-Day"] };
+
+function describeWindow({ minutes, used, resetsAt, endsAt }) {
+  const length = minutes % 1440 ? `${minutes / 60}h` : `${minutes / 1440}d`;
+  const [label, name] = WINDOW_NAMES[minutes] ?? [length, length];
+  const isOver = endsAt <= Date.now();
+  return {
+    label,
+    name,
+    percent: isOver ? null : used,
+    timeRemaining: resetsAt && !isOver ? formatTimeRemaining(resetsAt - Date.now()) : null,
+  };
+}
+
+// The name is only worth showing when there is something to tell apart
+const accountStatus = (account, accounts, windows = account?.windows ?? []) => ({
+  account: accounts.length > 1 ? (account?.name ?? "") : "",
+  limits: windows.map(describeWindow),
+});
+
 // Claude Code records the session each process is running in <account>/sessions/<pid>.json.
-async function findClaudeSession(terminal, h) {
-  const core = await readJson(`${h}/${CORE_TERMINALS}`);
-  const pid = Object.values(core?.terminals ?? {}).find((t) => t.address === terminal && t.state === "live")?.foreground?.pid;
+async function findClaudeSession(terminal, accounts) {
+  const pid = await foregroundPid(terminal);
   if (!pid) return null;
-  for (const name of CLAUDE_ACCOUNTS) {
-    const account = `${h}/${name}`;
-    const session = await readJson(`${account}/sessions/${pid}.json`);
+  for (const account of accounts) {
+    const session = await readJson(`${account.folder}/sessions/${pid}.json`);
     if (session?.pid === pid && session.sessionId) return { account, id: session.sessionId, cwd: session.cwd };
   }
   return null;
 }
 
-function currentLimit(limit) {
-  const percent = limit?.used_percentage ?? limit?.utilization;
-  const resetsAt = limit?.resets_at ?? null;
-  const resetMs = typeof resetsAt === "number" ? resetsAt * 1000 : Date.parse(resetsAt);
-  if (typeof percent !== "number" || resetMs <= Date.now()) return { percent: null, resetsAt: null };
-  return { percent: Math.round(percent), resetsAt };
+// For a session outside the ~/.claude* folders
+function reportedWindows(rateLimits) {
+  return [
+    [300, rateLimits?.five_hour],
+    [10080, rateLimits?.seven_day],
+  ]
+    .filter(([, limit]) => typeof limit?.used_percentage === "number")
+    .map(([minutes, limit]) => ({
+      minutes,
+      used: Math.round(limit.used_percentage),
+      resetsAt: limit.resets_at * 1000,
+      endsAt: limit.resets_at * 1000,
+    }));
 }
 
-function claudeLimits(limits) {
-  const fiveHour = currentLimit(limits?.five_hour);
-  return {
-    fiveHourPercent: fiveHour.percent,
-    sevenDayPercent: currentLimit(limits?.seven_day).percent,
-    fiveHourResetsAt: fiveHour.resetsAt,
-    timeRemaining: formatTimeRemaining(fiveHour.resetsAt),
-  };
-}
-
-async function cachedClaudeLimits(session, h) {
-  const paths = CLAUDE_ACCOUNTS.map((name) => `${h}/${name}`)
-    .filter((account) => !session || account === session.account)
-    .map((account) => `${account}/.claude.json`);
-  // The default account may keep its config next to its folder instead of inside
-  if (!session || session.account === `${h}/.claude`) paths.push(`${h}/.claude.json`);
-  const configs = await Promise.all(paths.map(readJson));
-  const [latest] = configs
-    .map((config) => config?.cachedUsageUtilization)
-    .filter(Boolean)
-    .sort((a, b) => (b.fetchedAtMs ?? 0) - (a.fetchedAtMs ?? 0));
-  return latest?.utilization ?? (configs.some(Boolean) ? {} : null);
-}
-
-export async function getLiveClaudeStatus(terminal = null) {
-  const h = home();
-  const seen = await rememberStatusline();
-  const session = terminal ? await findClaudeSession(terminal, h) : null;
-  const liveJson = session ? seen.sessions.get(session.id) : seen.latest;
-
-  if (liveJson) {
-    const modelDisplay = liveJson.model?.display_name || liveJson.model?.id || "Claude";
-    const effortLevel = liveJson.effort?.level || "";
-    const ctxPercent = liveJson.context_window?.used_percentage ?? null;
-    const ctxTokens = liveJson.context_window?.total_input_tokens ?? 0;
-    const limits = seen.limits.get(accountOf(liveJson.transcript_path)) ?? liveJson.rate_limits;
-    const costUsd = liveJson.cost?.total_cost_usd;
-    const formattedCost = typeof costUsd === "number" ? `$${costUsd.toFixed(2)}` : null;
-    const agentCwd = liveJson.cwd || liveJson.workspace?.current_dir || null;
-
-    let subagents = [];
-    if (liveJson.transcript_path) {
-      const [transcriptRaw, probeItems] = await Promise.all([
-        readTextFile(liveJson.transcript_path).catch(() => null),
-        collectClaudeSubagentsViaProbe(liveJson.transcript_path, h).catch(() => null),
-      ]);
-      const parsedItems = transcriptRaw ? parseTranscriptTasks(transcriptRaw) : [];
-      subagents = mergeSubagents(parsedItems, probeItems);
-    }
-    const subagentsRunning = subagents.filter((s) => s.status === "running").length;
-    const subagentsDone = subagents.filter((s) => s.status === "done").length;
-
-    return {
-      id: "claude",
-      name: "Claude Code",
-      model: modelDisplay,
-      effort: effortLevel,
-      contextPercent: ctxPercent,
-      contextTokens: ctxTokens,
-      ...claudeLimits(limits),
-      cost: formattedCost,
-      cwd: agentCwd,
-      subagents: {
-        total: subagents.length,
-        running: subagentsRunning,
-        done: subagentsDone,
-        items: subagents,
-      },
-      source: "live-session",
-      available: true,
-    };
-  }
-
-  // Nothing reported yet: only the account's quota and the session's path are known
-  const limits = (session && seen.limits.get(session.account)) ?? (await cachedClaudeLimits(session, h));
-  if (limits) {
-    return {
-      id: "claude",
-      name: "Claude Code",
-      model: "Claude",
-      effort: "",
-      contextPercent: null,
-      contextTokens: 0,
-      ...claudeLimits(limits),
-      cost: null,
-      cwd: session?.cwd ?? null,
-      source: "cached-config",
-      available: true,
-    };
-  }
-
-  return {
-    id: "claude",
-    name: "Claude Code",
-    model: "Claude",
-    effort: "",
-    contextPercent: null,
-    fiveHourPercent: null,
-    sevenDayPercent: null,
-    cost: null,
-    available: false,
-  };
-}
-
-export async function getLiveCodexStatus() {
-  const h = home();
-  let model = "gpt-6.1-sol";
-  let effort = "medium";
-
-  // 1. Read config.toml for current model & reasoning effort
-  try {
-    const cfg = await readTextFile(`${h}/.codex/config.toml`).catch(() => null);
-    if (cfg) {
-      const mMatch = cfg.match(/model\s*=\s*["']([^"']+)["']/);
-      if (mMatch) model = mMatch[1];
-      const eMatch = cfg.match(/model_reasoning_effort\s*=\s*["']([^"']+)["']/);
-      if (eMatch) effort = eMatch[1];
-    }
-  } catch {}
-
-  // 2. Rate limits with cache TTL
-  const now = Date.now();
-  if (codexCache.data && now - codexCache.timestamp < CACHE_TTL_MS) {
-    return {
-      ...codexCache.data,
-      model,
-      effort,
-    };
-  }
-
-  let weekPercent = null;
-  let resetsAt = null;
-  let resetCredits = 0;
-
-  try {
-    const appH = typeof appHome === "function" ? appHome() : `${h}/.config/herdr-app`;
-    const probeCandidates = [
-      `${appH}/mods/enhanced-status/codex_limits.py`,
-      `${appH}/mods/workspace-status/codex_limits.py`,
-      `${appH}/mods/agent-quotas/codex_limits.py`,
-    ];
-
-    let probeScript = probeCandidates[0];
-    for (const cand of probeCandidates) {
-      const exists = await readTextFile(cand).catch(() => null);
-      if (exists) {
-        probeScript = cand;
-        break;
-      }
-    }
-
-    if (typeof exec === "function") {
-      const res = await exec("python3", [probeScript]).catch(() => null);
-      if (res?.code === 0 && res?.stdout?.trim()) {
-        const parsed = JSON.parse(res.stdout.trim());
-        if (typeof parsed?.usedPercent === "number") {
-          weekPercent = Math.round(parsed.usedPercent);
-          resetsAt = parsed.resetsAt;
-          resetCredits = parsed.resetCredits || 0;
-        }
-      }
-    }
-  } catch {}
-
-  let tokensToday = 0;
-  try {
-    if (typeof exec === "function") {
-      const dbPath = `${h}/.codex/state_5.sqlite`;
-      const res = await exec("sqlite3", [
-        "-csv",
-        "-noheader",
-        dbPath,
-        "SELECT COALESCE(SUM(tokens_used), 0) FROM threads WHERE updated_at >= unixepoch('now', 'localtime', 'start of day', 'utc');",
-      ]).catch(() => null);
-      if (res?.code === 0 && res?.stdout) {
-        tokensToday = Number(res.stdout.trim()) || 0;
-      }
-    }
-  } catch {}
-
-  const result = {
-    id: "codex",
-    name: "Codex",
-    model,
-    effort,
-    weekPercent,
-    tokensToday,
-    formattedTokens: formatTokenCount(tokensToday),
-    resetsAt,
-    timeRemaining: formatTimeRemaining(resetsAt),
-    resetCredits,
-    available: true,
-  };
-
-  codexCache = { data: result, timestamp: now };
-  return result;
-}
-
-export async function getLiveAntigravityStatus() {
-  const h = home();
-  let model = "Gemini 3.8 Flash";
-  let effort = "";
-
-  // 1. Read settings.json
-  try {
-    const raw = await readTextFile(`${h}/.gemini/antigravity-cli/settings.json`).catch(() => null);
-    if (raw) {
-      const cfg = JSON.parse(raw);
-      if (cfg.model) model = cfg.model;
-    }
-  } catch {}
-
-  const effortMatch = model.match(/\(([^)]+)\)/);
-  if (effortMatch) {
-    effort = formatEffort(effortMatch[1]);
-    model = model.replace(/\s*\([^)]+\)/g, "").trim();
-  }
-
-  // 2. Limits with cache TTL
-  const now = Date.now();
-  if (agyCache.data && now - agyCache.timestamp < CACHE_TTL_MS) {
-    return {
-      ...agyCache.data,
-      model,
-      effort,
-    };
-  }
-
-  let fiveHour = null;
-  let weekly = null;
-
-  try {
-    const appH = typeof appHome === "function" ? appHome() : `${h}/.config/herdr-app`;
-    const probeCandidates = [
-      `${appH}/mods/enhanced-status/antigravity_limits.py`,
-      `${appH}/mods/workspace-status/antigravity_limits.py`,
-      `${appH}/mods/agent-quotas/antigravity_limits.py`,
-    ];
-
-    let probeScript = probeCandidates[0];
-    for (const cand of probeCandidates) {
-      const exists = await readTextFile(cand).catch(() => null);
-      if (exists) {
-        probeScript = cand;
-        break;
-      }
-    }
-
-    if (typeof exec === "function") {
-      const res = await exec("python3", [probeScript]).catch(() => null);
-      if (res?.code === 0 && res?.stdout?.trim()) {
-        const parsed = JSON.parse(res.stdout.trim());
-        if (parsed?.model) {
-          const em = parsed.model.match(/\(([^)]+)\)/);
-          if (em) {
-            effort = formatEffort(em[1]);
-            model = parsed.model.replace(/\s*\([^)]+\)/g, "").trim();
-          } else {
-            model = parsed.model;
-          }
-        }
-        if (parsed?.fiveHour && typeof parsed.fiveHour.percent === "number") {
-          fiveHour = {
-            percent: parsed.fiveHour.percent,
-            remainingPercent: parsed.fiveHour.remainingPercent ?? (100 - parsed.fiveHour.percent),
-            resetsAt: parsed.fiveHour.resetTime,
-            timeRemaining: formatTimeRemaining(parsed.fiveHour.resetTime),
-          };
-        }
-        if (parsed?.weekly && typeof parsed.weekly.percent === "number") {
-          weekly = {
-            percent: parsed.weekly.percent,
-            remainingPercent: parsed.weekly.remainingPercent ?? (100 - parsed.weekly.percent),
-            resetsAt: parsed.weekly.resetTime,
-            timeRemaining: formatTimeRemaining(parsed.weekly.resetTime),
-          };
-        }
-      }
-    }
-  } catch {}
-
-  let stepsToday = 0;
-  try {
-    if (typeof exec === "function") {
-      const dbPath = `${h}/.gemini/antigravity-cli/conversation_summaries.db`;
-      const res = await exec("sqlite3", [
-        "-csv",
-        "-noheader",
-        dbPath,
-        "SELECT COALESCE(SUM(step_count), 0) FROM conversation_summaries WHERE date(last_modified_time, 'localtime') = date('now', 'localtime');",
-      ]).catch(() => null);
-      if (res?.code === 0 && res?.stdout) {
-        stepsToday = Number(res.stdout.trim()) || 0;
-      }
-    }
-  } catch {}
-
-  const result = {
-    id: "antigravity",
-    name: "Antigravity",
-    model,
-    effort,
-    fiveHour,
-    weekly,
-    stepsToday,
-    available: true,
-  };
-
-  agyCache = { data: result, timestamp: now };
-  return result;
-}
-
-export async function collectAllAgentsStatus({ claudeTerminal = null } = {}) {
-  const [claude, codex, antigravity] = await Promise.all([
-    getLiveClaudeStatus(claudeTerminal).catch(() => ({ id: "claude", available: false })),
-    getLiveCodexStatus().catch(() => ({ id: "codex", available: false })),
-    getLiveAntigravityStatus().catch(() => ({ id: "antigravity", available: false })),
+async function collectClaudeSubagents(transcriptPath) {
+  if (!transcriptPath) return [];
+  const [transcriptRaw, probeItems] = await Promise.all([
+    readTextFile(transcriptPath).catch(() => null),
+    collectClaudeSubagentsViaProbe(transcriptPath, home()).catch(() => null),
   ]);
+  return mergeSubagents(transcriptRaw ? parseTranscriptTasks(transcriptRaw) : [], probeItems);
+}
 
-  return { claude, codex, antigravity };
+async function getClaudeStatus(accounts, seen, terminal) {
+  const session = await findClaudeSession(terminal, accounts);
+  const live = session ? seen.sessions.get(session.id) : seen.latest;
+  if (!live) {
+    // Nothing reported yet: only the account's quota and the session's path are known
+    const account = session?.account ?? lastUsed(accounts);
+    return account && { ...accountStatus(account, accounts), contextPercent: null, cwd: session?.cwd ?? null };
+  }
+
+  const account =
+    session?.account ??
+    accounts.find(({ folders }) => folders.some((folder) => live.transcript_path?.startsWith(`${folder}/`)));
+  const costUsd = live.cost?.total_cost_usd;
+  const subagents = await collectClaudeSubagents(live.transcript_path);
+  return {
+    ...accountStatus(account, accounts, account?.windows ?? reportedWindows(live.rate_limits)),
+    model: live.model?.display_name || live.model?.id,
+    effort: live.effort?.level,
+    contextPercent: live.context_window?.used_percentage ?? null,
+    contextTokens: live.context_window?.total_input_tokens ?? 0,
+    cost: typeof costUsd === "number" ? `$${costUsd.toFixed(2)}` : null,
+    cwd: live.cwd || live.workspace?.current_dir || null,
+    subagents: {
+      total: subagents.length,
+      running: subagents.filter((s) => s.status === "running").length,
+      done: subagents.filter((s) => s.status === "done").length,
+      items: subagents,
+    },
+  };
+}
+
+const codexPrograms = new Map();
+let lastViewedCodex = null;
+
+// Which account a running Codex uses doesn't change, so it is only looked up until it is known
+async function findCodexAccount(terminal, accounts) {
+  if (accounts.length < 2) return accounts[0] ?? null;
+  const pid = await foregroundPid(terminal);
+  if (!pid) return null;
+  const program = `${terminal} ${pid}`;
+  let known = codexPrograms.get(program);
+  if (!known || (!known.folder && Date.now() - known.at >= LOOK_AGAIN_AFTER_MS)) {
+    const found = await runLimits("--codex-terminal", String(pid)).catch(() => null);
+    known = { folder: found?.codexTerminal ?? null, at: Date.now() };
+    codexPrograms.set(program, known);
+  }
+  return accounts.find(({ folder }) => folder === known.folder) ?? null;
+}
+
+async function getCodexStatus(accounts, terminal) {
+  const viewed = terminal === null ? null : await findCodexAccount(terminal, accounts);
+  if (viewed) lastViewedCodex = viewed.folder;
+  if (!accounts.length) return null;
+  // The wrong account is worse than none, so the focused terminal gets no guess
+  const account =
+    terminal === null ? (accounts.find(({ folder }) => folder === lastViewedCodex) ?? lastUsed(accounts)) : viewed;
+  return {
+    ...accountStatus(account, accounts),
+    model: account?.model,
+    effort: account?.effort,
+    tokensToday: account?.tokensToday,
+  };
+}
+
+function getAntigravityStatus({ groups, model, effort }) {
+  const group = groups.find(({ active }) => active) ?? groups[0];
+  return { ...accountStatus(group, []), model, effort };
+}
+
+/** `codexTerminal` is null when no Codex is focused. A tool that isn't on this computer is null. */
+export async function collectAllAgentsStatus({ claudeTerminal = null, codexTerminal = null } = {}) {
+  const seen = await rememberStatusline();
+  const { claude, codex, antigravity } = await readLimits(seen.latest);
+  const [claudeStatus, codexStatus, quotaWindow] = await Promise.all([
+    getClaudeStatus(claude, seen, claudeTerminal).catch(() => null),
+    getCodexStatus(codex, codexTerminal).catch(() => null),
+    readJson(`${appHome()}/mods/agent-quotas/mod.json`),
+  ]);
+  return {
+    claude: claudeStatus,
+    codex: codexStatus,
+    antigravity: antigravity && getAntigravityStatus(antigravity),
+    hasQuotaWindow: Boolean(quotaWindow),
+  };
 }

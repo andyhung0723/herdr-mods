@@ -78,6 +78,7 @@ class Mod:
     settings: Callable[[], Dict[str, bytes]] = dict
     remove_block: str = ""
     comes_with: Tuple[Mod, ...] = ()
+    shares: Tuple[Path, ...] = ()  # files that more than one mod gets a copy of
     made_later: Tuple[str, ...] = ()  # files in its folder that the last step makes
     last_step: Callable[[Herdr, Files], Optional[Step]] = no_step
 
@@ -95,9 +96,10 @@ class Mod:
             for name in files_in(self.source)
             if name not in self.made_later
         }
+        shared = {path.name: path.read_bytes() for path in self.shares}
         return {
             f"mods/{self.name}/{name}": data
-            for name, data in {**from_repository, **self.settings()}.items()
+            for name, data in {**from_repository, **shared, **self.settings()}.items()
         }
 
     def owns(self, file: str) -> bool:

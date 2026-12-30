@@ -1458,6 +1458,24 @@ class RunningItAgain(InstallerTest):
                 (self.layout(), read_json(self.home / "keys.json")), (layout, keys)
             )
 
+    def test_quotas_and_status_bar_bring_what_they_share(self):
+        reader = (ROOT / "agent_limits.py").read_bytes()
+        for folder, mod, *_ in self.each_installer(["herdr-quotas", "herdr-status"]):
+            self.install(folder)
+            installed = self.home / "mods" / mod
+            self.assertEqual((installed / "agent_limits.py").read_bytes(), reader)
+            for agent in ("claude", "codex", "antigravity"):
+                self.assertTrue((installed / f"{agent}.svg").is_file(), agent)
+
+    def test_update_removes_the_readers_from_before(self):
+        for folder, mod, *_ in self.each_installer(["herdr-quotas", "herdr-status"]):
+            self.install(folder)
+            before = self.files(skip=("backups",))
+            for agent in ("claude", "codex", "antigravity"):
+                (self.home / "mods" / mod / f"{agent}_limits.py").write_text("old")
+            self.install(folder)
+            self.assertEqual(self.files(skip=("backups",)), before)
+
     def test_does_not_add_back_what_the_user_removed(self):
         for folder, mod, keys, shown_by in self.each_installer():
             self.show_own_layout()

@@ -17,7 +17,7 @@ It covers the things you check while coding agents work: how much quota is left,
 
 | Mod                                        | What you get                                                                                                                              | Where                    |
 | ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- | ------------------------ |
-| [`herdr-quotas`](herdr-quotas/README.md)   | Quota left in Claude Code, Codex and Antigravity                                                                                          | Sidebar card, `Ctrl+B Q` |
+| [`herdr-quotas`](herdr-quotas/README.md)   | Quota used in each Claude Code, Codex and Antigravity account                                                                             | Sidebar card, `Ctrl+B Q` |
 | [`herdr-status`](herdr-status/README.md)   | Status bar with the focused agent's model, context and quota, and the current input method                                                | Bottom bar               |
 | [`herdr-agents`](herdr-agents/README.md)   | How many subagents of each agent are working or need you                                                                                  | Sidebar                  |
 | [`herdr-sessions`](herdr-sessions)         | Past Claude Code, Codex and Antigravity conversations. Click one to resume it                                                             | Sidebar                  |
@@ -70,7 +70,7 @@ Some mods need more:
 | `herdr-spectra`                | The [Spectra](https://github.com/kaochenlong/spectra-app) app or its `spectra` command                |
 | `herdr-services`               | Docker or OrbStack, only for the container list                                                       |
 | `herdr-status`                 | Xcode Command Line Tools, only for the input method badge                                             |
-| `herdr-quotas`, `herdr-status` | The CLIs you want to see: `claude`, `codex` or `agy`                                                  |
+| `herdr-quotas`, `herdr-status` | Claude Code, Codex or Antigravity. [One more step](#4-keep-claude-code-numbers-live) for Claude Code  |
 | `herdr-chrome`                 | YouTube Music open in Microsoft Edge or Google Chrome. macOS may ask to let Herdr control the browser |
 | `herdr-files`                  | [Path Finder](https://cocoatech.io/), only for "Reveal in Path Finder"                                |
 
@@ -126,6 +126,38 @@ cp -R herdr-toast/mods/enhanced-toast ~/.config/herdr-app/mods/
 ```bash
 herdr-app do app.restart
 ```
+
+### 4. Keep Claude Code numbers live
+
+Only `herdr-quotas` and `herdr-status` need this. Claude Code tells its status line command which model a session uses, how full its context is and how much quota is left. Save that, and the mods can show it. Without it, the quota only changes when you open `/usage` in Claude Code, and the status bar shows no model or context.
+
+Save this as `~/.claude/statusline.sh`:
+
+```sh
+#!/usr/bin/env bash
+input=$(cat)
+(
+  umask 077
+  cache="$HOME/.cache/herdr"
+  mkdir -p "$cache"
+  printf '%s' "$input" > "$cache/statusline.$$" &&
+    mv "$cache/statusline.$$" "$cache/claude-statusline.json"
+)
+```
+
+Then add it to `~/.claude/settings.json`:
+
+```json
+{
+  "statusLine": { "type": "command", "command": "bash ~/.claude/statusline.sh" }
+}
+```
+
+- **You already have a status line script?** Put these lines at its top, and read `$input` where it reads its input now.
+- **You want to see something in Claude Code too?** This script prints nothing. Whatever you `echo` after it becomes the status line.
+- **You have several accounts?** Add the same setting to each one, for example `~/.claude-work/settings.json`. They can all use the same script.
+
+Claude Code sends the quota to Pro, Max and Ultra subscribers, after the first answer in a session. The file holds the path of the conversation and its session ID, so only you can read it.
 
 ### What an installer changes
 
@@ -231,7 +263,7 @@ If you still have `wallpaper-carousel`, which used to be here, delete its folder
 ## Permissions and data
 
 - **Mods run as you.** They can read your files and start programs, like anything else you run. Read a mod before you install it.
-- **`herdr-quotas` uses your Claude Code login.** It reads the token from the macOS Keychain and asks `api.anthropic.com` for your usage. The token is not stored anywhere else. For Codex it reads files in `~/.codex` and runs `codex app-server`, and for Antigravity it runs `agy`. `herdr-status` reads Codex and Antigravity the same way.
+- **`herdr-quotas` and `herdr-status` read what the agents keep on your machine:** settings, session records and usage numbers in `~/.claude*`, `~/.codex*` and `~/.gemini`. They don't read your logins, in the Keychain or in `auth.json`, and don't go online themselves. For newer numbers they run the agents' own programs: `agy` at most every 5 minutes, and `codex app-server` only when you open the quota window. Refresh runs both right away. The last numbers stay in `~/.cache/herdr`, where only you can read them.
 - **`herdr-git` and `herdr-github` use your own access.** They run `git` and `gh` with the accounts you are signed in to.
 - **Some buttons act on real things.** You can stop a process or a container, push commits, and delete files.
 - **Text can go straight to an agent.** `herdr-todo`, `herdr-git` and `herdr-github` type a prompt into an agent's terminal and press Enter. Pull requests and CI logs contain text from other people. The mods mark it as untrusted, but an agent could still follow it.
@@ -241,8 +273,8 @@ If you still have `wallpaper-carousel`, which used to be here, delete its folder
 
 - **`herdr-chrome` doesn't put its terminal title bar in your layout.** It only copies the mod, `glass-pane`. Herdr's own title bar shows the git branch, and this one doesn't.
 - **Services, Spectra and Todo have no button without `herdr-tabs`.** Herdr's own tab bar only has buttons for its own panels. Their shortcuts work without it.
-- **Quotas and the status bar know two Claude Code accounts,** `~/.claude` and `~/.claude-work`, and one Codex account, `~/.codex`. `herdr-sessions` finds every folder that starts with `~/.claude` or `~/.codex`.
-- **Quota numbers can stop working** when Claude Code, Codex or Antigravity change how they report usage.
+- **Quotas and the status bar look for accounts in your home folder,** in folders that start with `~/.claude` or `~/.codex`. An account that `CLAUDE_CONFIG_DIR` or `CODEX_HOME` puts somewhere else doesn't show up. An API key has no quota to show.
+- **Quota numbers can stop working** when Claude Code, Codex or Antigravity change what they keep on your machine. Most of it has no documented format.
 
 ## Layout
 
@@ -250,6 +282,7 @@ If you still have `wallpaper-carousel`, which used to be here, delete its folder
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `herdr-*/mods/<name>/`    | The mod: `mod.json`, `main.js`, helpers and icons                                                                                                                                                      |
 | `herdr-*/install.py`      | Its installer                                                                                                                                                                                          |
+| `agent_limits.py`         | Reads the quotas. `herdr-quotas` and `herdr-status` each install a copy                                                                                                                                |
 | `mod_installer.py`        | What the installers share                                                                                                                                                                              |
 | `herdr-*/tests/`          | Its tests                                                                                                                                                                                              |
 | `icons/`, `programs.json` | Icons for the agents, and which program gets which. No installer copies them: put the icons in `~/.config/herdr-app/custom-icons/` and add the entries to `~/.config/herdr-app/programs.json` yourself |

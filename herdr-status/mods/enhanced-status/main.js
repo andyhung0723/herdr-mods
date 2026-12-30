@@ -9,15 +9,23 @@ import {
   shrinkPath,
 } from "./agent-collector.js";
 
-const CLAUDE_ICON = "mods/enhanced-status/claude.svg";
-const CODEX_ICON = "mods/enhanced-status/codex.svg";
-const AGY_ICON = "mods/enhanced-status/antigravity.svg";
+const AGENTS = {
+  claude: { name: "Claude Code", label: "Claude" },
+  codex: { name: "Codex", label: "Codex" },
+  antigravity: { name: "Antigravity", label: "AGY" },
+};
 
 const MARQUEE_TICK_MS = 33;
 const MARQUEE_SPEED_PX_PER_SEC = 28;
 const MARQUEE_PAUSE_MS = 1800;
 const MARQUEE_WHEEL_PAUSE_MS = 2500;
 const HORIZONTAL_PADDING_PX = 28;
+
+const isKnown = (value) => value !== null && value !== undefined;
+
+const knownLimits = (status) => (status?.limits ?? []).filter(({ percent }) => isKnown(percent));
+
+const describeModel = ({ model, effort }) => (effort ? `${model} (${formatEffort(effort)})` : model);
 
 export default class WorkspaceStatus extends View {
   init(_props, cx) {
@@ -27,6 +35,7 @@ export default class WorkspaceStatus extends View {
       claude: null,
       codex: null,
       antigravity: null,
+      hasQuotaWindow: false,
     };
     this.agentPolling = false;
 
@@ -165,11 +174,11 @@ export default class WorkspaceStatus extends View {
   async pollAgentStatus(cx) {
     if (this.agentPolling) return this._agentPollPromise;
     this.agentPolling = true;
-    const claudeTerminal = this.viewedClaudeTerminal();
-    this.polledClaudeTerminal = claudeTerminal;
+    const viewed = this.viewedTerminals();
+    this.polledTerminals = viewed;
     this._agentPollPromise = (async () => {
       try {
-        const data = await collectAllAgentsStatus({ claudeTerminal });
+        const data = await collectAllAgentsStatus(viewed);
         this.agentStatus = data;
         cx?.notify?.();
       } catch {
@@ -181,19 +190,23 @@ export default class WorkspaceStatus extends View {
     return this._agentPollPromise;
   }
 
-  // The last viewed Claude terminal; kept while something else is focused so the
+  // The last viewed Claude terminal is kept while something else is focused so the
   // compact badge doesn't jump between accounts.
-  viewedClaudeTerminal() {
+  viewedTerminals() {
     const { currentAgent, activeKind } = this.resolveCurrentSessionAgent();
-    if (activeKind === "claude") {
-      const f = focused();
-      this.claudeTerminal = f?.shown ?? f?.terminal ?? currentAgent?.address ?? null;
-    }
-    return this.claudeTerminal ?? null;
+    const f = focused();
+    const terminal = f?.shown ?? f?.terminal ?? currentAgent?.address ?? "";
+    if (activeKind === "claude") this.claudeTerminal = terminal;
+    return {
+      claudeTerminal: this.claudeTerminal || null,
+      codexTerminal: activeKind === "codex" ? terminal : null,
+    };
   }
 
   async followFocus(cx) {
-    if (this.viewedClaudeTerminal() !== this.polledClaudeTerminal) await this.pollAgentStatus(cx);
+    const viewed = this.viewedTerminals();
+    const hasMoved = Object.keys(viewed).some((kind) => viewed[kind] !== this.polledTerminals?.[kind]);
+    if (hasMoved) await this.pollAgentStatus(cx);
   }
 
   openQuotasDashboard() {
@@ -202,173 +215,37 @@ export default class WorkspaceStatus extends View {
     } catch {}
   }
 
-  // Render expanded active Claude Code pill
-  renderExpandedClaude(t, claude) {
-    const model = claude?.model || "Claude";
-    const effort = formatEffort(claude?.effort);
-    const ctx = claude?.contextPercent;
-    const fiveH = claude?.fiveHourPercent;
-    const sevenD = claude?.sevenDayPercent;
-    const cost = claude?.cost;
-
-    let tip = `Claude Code · ${model}`;
-    if (claude?.effort) tip += ` (${claude.effort})`;
-    if (ctx !== null && ctx !== undefined) tip += `\nContext: ${ctx}% (${Math.round((claude.contextTokens || 0) / 1000)}k tokens)`;
-    if (fiveH !== null && fiveH !== undefined) tip += `\n5-Hour Quota: ${fiveH}% used`;
-    if (claude?.timeRemaining) tip += ` (${claude.timeRemaining})`;
-    if (sevenD !== null && sevenD !== undefined) tip += `\n7-Day Quota: ${sevenD}% used`;
-    if (cost) tip += `\nSession Cost: ${cost}`;
-    tip += "\nClick to open AI Quotas Dashboard";
-
-    return h_flex()
-      .id("agent-status-claude-expanded")
-      .items_center()
-      .gap(6)
-      .px(8)
-      .h(22)
-      .rounded(6)
-      .bg(t.raised ?? t.surface ?? "#ffffff1a")
-      .border(1)
-      .border_color(t.input ?? t.border)
-      .cursor_pointer()
-      .tooltip(tip)
-      .hover((s) => s.bg(t.hover ?? t.selected ?? "#ffffff1f"))
-      .on_click(() => this.openQuotasDashboard())
-      .child(svg(CLAUDE_ICON).size(13).flex_shrink_0())
-      .child(
-        div()
-          .text_size(11.5)
-          .font_medium()
-          .text_color(t.foreground)
-          .child(model)
-      )
-      .when(Boolean(effort), (el) =>
-        el.child(
-          div()
-            .px(3)
-            .py(0.5)
-            .rounded(3)
-            .bg(t.surface ?? "#ffffff12")
-            .text_size(9.5)
-            .text_color(t.muted)
-            .child(effort)
-        )
-      )
-      .when(ctx !== null && ctx !== undefined, (el) =>
-        el
-          .child(div().text_color(t.dim).child("·"))
-          .child(
-            div()
-              .text_size(11)
-              .text_color(ctx >= 85 ? (t.blocked ?? "#f38ba8") : t.muted)
-              .child(`ctx ${ctx}%`)
-          )
-      )
-      .when(fiveH !== null && fiveH !== undefined, (el) =>
-        el
-          .child(div().text_color(t.dim).child("·"))
-          .child(
-            div()
-              .text_size(11)
-              .text_color(fiveH >= 85 ? (t.blocked ?? "#f38ba8") : t.muted)
-              .child(`5h ${fiveH}%`)
-          )
-      )
-      .when(sevenD !== null && sevenD !== undefined, (el) =>
-        el
-          .child(div().text_color(t.dim).child("·"))
-          .child(
-            div()
-              .text_size(11)
-              .text_color(sevenD >= 85 ? (t.blocked ?? "#f38ba8") : t.muted)
-              .child(`7d ${sevenD}%`)
-          )
-      );
-  }
-
-  // Render expanded active Codex pill
-  renderExpandedCodex(t, codex) {
-    const model = codex?.model || "gpt-6.1-sol";
-    const effort = formatEffort(codex?.effort);
-    const week = codex?.weekPercent;
-
-    let tip = `Codex · ${model}`;
-    if (codex?.effort) tip += ` (${codex.effort})`;
-    if (week !== null && week !== undefined) tip += `\n7-Day Limit: ${week}% used`;
-    if (codex?.timeRemaining) tip += ` (${codex.timeRemaining})`;
-    if (codex?.tokensToday) tip += `\nTokens Today: ${codex.tokensToday.toLocaleString()}`;
-    tip += "\nClick to open AI Quotas Dashboard";
-
-    return h_flex()
-      .id("agent-status-codex-expanded")
-      .items_center()
-      .gap(6)
-      .px(8)
-      .h(22)
-      .rounded(6)
-      .bg(t.raised ?? t.surface ?? "#ffffff1a")
-      .border(1)
-      .border_color(t.input ?? t.border)
-      .cursor_pointer()
-      .tooltip(tip)
-      .hover((s) => s.bg(t.hover ?? t.selected ?? "#ffffff1f"))
-      .on_click(() => this.openQuotasDashboard())
-      .child(svg(CODEX_ICON).size(13).flex_shrink_0())
-      .child(
-        div()
-          .text_size(11.5)
-          .font_medium()
-          .text_color(t.foreground)
-          .child(model)
-      )
-      .when(Boolean(effort), (el) =>
-        el.child(
-          div()
-            .px(3)
-            .py(0.5)
-            .rounded(3)
-            .bg(t.surface ?? "#ffffff12")
-            .text_size(9.5)
-            .text_color(t.muted)
-            .child(effort)
-        )
-      )
-      .when(week !== null && week !== undefined, (el) =>
-        el
-          .child(div().text_color(t.dim).child("·"))
-          .child(
-            div()
-              .text_size(11)
-              .text_color(week >= 85 ? (t.blocked ?? "#f38ba8") : t.muted)
-              .child(`7d ${week}%`)
-          )
-      );
-  }
-
-  // Render expanded active Antigravity pill
-  renderExpandedAntigravity(t, agy) {
-    let model = agy?.model || "Gemini 3.8 Flash";
-    let effort = formatEffort(agy?.effort);
-    if (!effort && model) {
-      const match = model.match(/\(([^)]+)\)/);
-      if (match) {
-        effort = formatEffort(match[1]);
-        model = model.replace(/\s*\([^)]+\)/g, "").trim();
-      }
+  agentTooltip(kind, status) {
+    const model = status?.model && describeModel(status);
+    const lines = [[AGENTS[kind].name, status?.account, model].filter(Boolean).join(" · ")];
+    if (isKnown(status?.contextPercent)) {
+      lines.push(`Context: ${status.contextPercent}% (${Math.round(status.contextTokens / 1000)}k tokens)`);
     }
-    const fiveH = agy?.fiveHour?.percent;
-    const week = agy?.weekly?.percent;
+    for (const { name, percent, timeRemaining } of knownLimits(status)) {
+      lines.push(`${name} Limit: ${percent}% used${timeRemaining ? ` (${timeRemaining})` : ""}`);
+    }
+    if (status?.cost) lines.push(`Session Cost: ${status.cost}`);
+    if (status?.tokensToday) lines.push(`Tokens Today: ${status.tokensToday.toLocaleString()}`);
+    if (this.agentStatus.hasQuotaWindow) lines.push("Click to open AI Quotas Dashboard");
+    return lines.join("\n");
+  }
 
-    let tip = `Antigravity · ${model}`;
-    if (effort) tip += ` (${effort})`;
-    if (fiveH !== null && fiveH !== undefined) tip += `\n5-Hour Limit: ${fiveH}% used`;
-    if (agy?.fiveHour?.timeRemaining) tip += ` (${agy.fiveHour.timeRemaining})`;
-    if (week !== null && week !== undefined) tip += `\n7-Day Limit: ${week}% used`;
-    if (agy?.weekly?.timeRemaining) tip += ` (${agy.weekly.timeRemaining})`;
-    tip += "\nClick to open AI Quotas Dashboard";
+  opensQuotas(t, pill) {
+    if (!this.agentStatus.hasQuotaWindow) return pill;
+    return pill
+      .cursor_pointer()
+      .hover((s) => s.bg(t.hover ?? t.selected ?? "#ffffff1f"))
+      .on_click(() => this.openQuotasDashboard());
+  }
 
-    return h_flex()
-      .id("agent-status-antigravity-expanded")
+  // The focused agent: model, effort, context and every quota of its account
+  renderExpandedAgent(t, kind, status) {
+    const effort = formatEffort(status?.effort);
+    const numbers = knownLimits(status).map(({ label, percent }) => ({ label, percent }));
+    if (isKnown(status?.contextPercent)) numbers.unshift({ label: "ctx", percent: status.contextPercent });
+
+    const pill = h_flex()
+      .id(`agent-status-${kind}-expanded`)
       .items_center()
       .gap(6)
       .px(8)
@@ -377,17 +254,14 @@ export default class WorkspaceStatus extends View {
       .bg(t.raised ?? t.surface ?? "#ffffff1a")
       .border(1)
       .border_color(t.input ?? t.border)
-      .cursor_pointer()
-      .tooltip(tip)
-      .hover((s) => s.bg(t.hover ?? t.selected ?? "#ffffff1f"))
-      .on_click(() => this.openQuotasDashboard())
-      .child(svg(AGY_ICON).size(13).flex_shrink_0())
+      .tooltip(this.agentTooltip(kind, status))
+      .child(svg(`mods/enhanced-status/${kind}.svg`).size(13).flex_shrink_0())
       .child(
         div()
           .text_size(11.5)
           .font_medium()
           .text_color(t.foreground)
-          .child(model)
+          .child(status?.model || AGENTS[kind].label)
       )
       .when(Boolean(effort), (el) =>
         el.child(
@@ -400,37 +274,23 @@ export default class WorkspaceStatus extends View {
             .text_color(t.muted)
             .child(effort)
         )
-      )
-      .when(fiveH !== null && fiveH !== undefined, (el) =>
-        el
-          .child(div().text_color(t.dim).child("·"))
-          .child(
-            div()
-              .text_size(11)
-              .text_color(fiveH >= 85 ? (t.blocked ?? "#f38ba8") : t.muted)
-              .child(`5h ${fiveH}%`)
-          )
-      )
-      .when(week !== null && week !== undefined, (el) =>
-        el
-          .child(div().text_color(t.dim).child("·"))
-          .child(
-            div()
-              .text_size(11)
-              .text_color(week >= 85 ? (t.blocked ?? "#f38ba8") : t.muted)
-              .child(`7d ${week}%`)
-          )
       );
+    for (const { label, percent } of numbers) {
+      pill.child(div().text_color(t.dim).child("·")).child(
+        div()
+          .text_size(11)
+          .text_color(percent >= 85 ? (t.blocked ?? "#f38ba8") : t.muted)
+          .child(`${label} ${percent}%`)
+      );
+    }
+    return this.opensQuotas(t, pill);
   }
 
-  // Render compact badge for Claude
-  renderCompactClaude(t, claude) {
-    const fiveH = claude?.fiveHourPercent;
-    const label = fiveH !== null && fiveH !== undefined ? `${fiveH}%` : "Claude";
-    const tip = `Claude Code${fiveH !== null && fiveH !== undefined ? ` · 5h: ${fiveH}% used` : ""}\nClick to open AI Quotas Dashboard`;
-
-    return h_flex()
-      .id("agent-badge-claude")
+  // An agent in the background: only the quota that runs out first
+  renderCompactAgent(t, kind, status) {
+    const percent = status.limits[0]?.percent;
+    const pill = h_flex()
+      .id(`agent-badge-${kind}`)
       .items_center()
       .gap(4)
       .px(6)
@@ -439,75 +299,15 @@ export default class WorkspaceStatus extends View {
       .bg(t.surface ?? "#ffffff12")
       .border(1)
       .border_color(t.border)
-      .cursor_pointer()
-      .tooltip(tip)
-      .hover((s) => s.bg(t.hover ?? t.selected ?? "#ffffff1f"))
-      .on_click(() => this.openQuotasDashboard())
-      .child(svg(CLAUDE_ICON).size(12).flex_shrink_0())
+      .tooltip(this.agentTooltip(kind, status))
+      .child(svg(`mods/enhanced-status/${kind}.svg`).size(12).flex_shrink_0())
       .child(
         div()
           .text_size(10.5)
           .text_color(t.muted)
-          .child(label)
+          .child(isKnown(percent) ? `${percent}%` : AGENTS[kind].label)
       );
-  }
-
-  // Render compact badge for Codex
-  renderCompactCodex(t, codex) {
-    const week = codex?.weekPercent;
-    const label = week !== null && week !== undefined ? `${week}%` : "Codex";
-    const tip = `Codex${week !== null && week !== undefined ? ` · 7d: ${week}% used` : ""}\nClick to open AI Quotas Dashboard`;
-
-    return h_flex()
-      .id("agent-badge-codex")
-      .items_center()
-      .gap(4)
-      .px(6)
-      .h(20)
-      .rounded(6)
-      .bg(t.surface ?? "#ffffff12")
-      .border(1)
-      .border_color(t.border)
-      .cursor_pointer()
-      .tooltip(tip)
-      .hover((s) => s.bg(t.hover ?? t.selected ?? "#ffffff1f"))
-      .on_click(() => this.openQuotasDashboard())
-      .child(svg(CODEX_ICON).size(12).flex_shrink_0())
-      .child(
-        div()
-          .text_size(10.5)
-          .text_color(t.muted)
-          .child(label)
-      );
-  }
-
-  // Render compact badge for Antigravity
-  renderCompactAntigravity(t, agy) {
-    const used = agy?.fiveHour?.percent ?? agy?.weekly?.percent;
-    const label = used !== null && used !== undefined ? `${used}%` : "AGY";
-    const tip = `Antigravity${used !== null && used !== undefined ? ` · 5h: ${used}% used` : ""}\nClick to open AI Quotas Dashboard`;
-
-    return h_flex()
-      .id("agent-badge-antigravity")
-      .items_center()
-      .gap(4)
-      .px(6)
-      .h(20)
-      .rounded(6)
-      .bg(t.surface ?? "#ffffff12")
-      .border(1)
-      .border_color(t.border)
-      .cursor_pointer()
-      .tooltip(tip)
-      .hover((s) => s.bg(t.hover ?? t.selected ?? "#ffffff1f"))
-      .on_click(() => this.openQuotasDashboard())
-      .child(svg(AGY_ICON).size(12).flex_shrink_0())
-      .child(
-        div()
-          .text_size(10.5)
-          .text_color(t.muted)
-          .child(label)
-      );
+    return this.opensQuotas(t, pill);
   }
 
   // Render Input Method (IME) badge styled for Liquid Glass
@@ -637,13 +437,13 @@ export default class WorkspaceStatus extends View {
     const raw = `${a.app || ""} ${a.program?.key || ""} ${a.program?.name || ""} ${a.title || ""}`.toLowerCase();
 
     if (raw.includes("claude")) {
-      return claude?.model ? `${claude.model}${claude.effort ? ` (${claude.effort})` : ""}` : "Claude";
+      return claude?.model ? describeModel(claude) : "Claude";
     }
     if (raw.includes("codex") || raw.includes("openai")) {
-      return codex?.model ? `${codex.model}${codex.effort ? ` (${codex.effort})` : ""}` : "Codex";
+      return codex?.model ? describeModel(codex) : "Codex";
     }
     if (raw.includes("antigravity") || raw.includes("agy") || raw.includes("gemini")) {
-      return antigravity?.model ? `${antigravity.model}${antigravity.effort ? ` (${antigravity.effort})` : ""}` : "Antigravity";
+      return antigravity?.model ? describeModel(antigravity) : "Antigravity";
     }
     return a.program?.name || a.app || null;
   }
@@ -767,7 +567,7 @@ export default class WorkspaceStatus extends View {
     // Check status of main agent in this session
     const mainStatus =
       currentAgent?.status ||
-      (activeKind === "antigravity" && this.agentStatus?.antigravity?.available ? "working" : "idle");
+      (activeKind === "antigravity" && this.agentStatus.antigravity ? "working" : "idle");
     const isMainRunning = mainStatus === "working" || mainStatus === "running";
     const isMainBlocked = mainStatus === "blocked";
 
@@ -890,38 +690,14 @@ export default class WorkspaceStatus extends View {
       );
   }
 
-  renderAgentStatusBar(t, cx) {
+  renderAgentStatusBar(t) {
     const active = detectActiveAgent({ focused, panes, agents });
-    const { claude, codex, antigravity } = this.agentStatus;
-
-    const bar = h_flex().id("unified-agent-statusbar").items_center().gap(8);
-
-    if (active === "claude") {
-      return bar
-        .child(this.renderExpandedClaude(t, claude))
-        .child(this.renderCompactCodex(t, codex))
-        .child(this.renderCompactAntigravity(t, antigravity));
-    }
-
-    if (active === "codex") {
-      return bar
-        .child(this.renderCompactClaude(t, claude))
-        .child(this.renderExpandedCodex(t, codex))
-        .child(this.renderCompactAntigravity(t, antigravity));
-    }
-
-    if (active === "antigravity") {
-      return bar
-        .child(this.renderCompactClaude(t, claude))
-        .child(this.renderCompactCodex(t, codex))
-        .child(this.renderExpandedAntigravity(t, antigravity));
-    }
-
-    // Default neutral mode: show balanced compact badges for all 3 agents
-    return bar
-      .child(this.renderCompactClaude(t, claude))
-      .child(this.renderCompactCodex(t, codex))
-      .child(this.renderCompactAntigravity(t, antigravity));
+    const pills = Object.keys(AGENTS).flatMap((kind) => {
+      const status = this.agentStatus[kind];
+      if (kind === active) return [this.renderExpandedAgent(t, kind, status)];
+      return status ? [this.renderCompactAgent(t, kind, status)] : [];
+    });
+    return h_flex().id("unified-agent-statusbar").items_center().gap(8).children(pills);
   }
 
   render(cx) {
@@ -996,7 +772,7 @@ export default class WorkspaceStatus extends View {
           // Left Group (3): Input Method (IME) Indicator
           .child(this.renderImeBadge(t, cx))
           // Left Group (4): Usage / Quotas (Unified AI Agent Status Bar)
-          .child(this.renderAgentStatusBar(t, cx))
+          .child(this.renderAgentStatusBar(t))
           // Left Group (5): Agent Count & Breakdown
           .child(this.renderAgentsWidget(t, cx))
       );

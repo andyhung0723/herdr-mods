@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
-import { existsSync, globSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { existsSync, globSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { HOUR, pretendComputer } from "./pretend-computer.mjs";
 
 const root = join(import.meta.dirname, "..");
 const read = (path) => readFileSync(join(root, path), "utf8");
@@ -18,6 +20,26 @@ test("both READMEs show the same commands and the same sections", () => {
   const [english, chinese] = Object.values(readmes);
   assert.deepEqual(codeBlocks(chinese), codeBlocks(english));
   assert.deepEqual(headingLevels(chinese), headingLevels(english));
+});
+
+test("the documented status line script gives the mods Claude Code's numbers", async (t) => {
+  const computer = pretendComputer(t);
+  const file = join(computer.home, ".cache/herdr/claude-statusline.json");
+  computer.claude(".claude");
+  computer.statusline({ five: [42, HOUR], cwd: '/tmp/100% "mine"' });
+  const input = computer.read(file);
+  rmSync(dirname(file), { recursive: true });
+
+  const { body } = codeBlocks(readmes["README.md"]).find(({ lang }) => lang === "sh");
+  const env = { ...process.env, HOME: computer.home };
+  const { status, stdout, stderr } = spawnSync("bash", ["-c", body], { input, encoding: "utf8", env });
+  assert.deepEqual([status, stdout, stderr], [0, "", ""]);
+  assert.deepEqual(readdirSync(dirname(file)), ["claude-statusline.json"]);
+  assert.equal(computer.read(file), input);
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+
+  const limits = JSON.parse((await computer.exec("python3", ["agent_limits.py"])).stdout);
+  assert.equal(limits.claude[0].windows[0].used, 42);
 });
 
 for (const [name, text] of Object.entries(readmes)) {

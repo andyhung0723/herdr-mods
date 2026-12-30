@@ -13,22 +13,25 @@
 
 ### 1. 統一 AI Agent 狀態列（靠右對齊、優先顯示當前 Agent）
 - **優先顯示當前 Active Agent**：
-  - 聚焦於 **Claude Code** 終端：展開顯示 Model 名稱（如 `Opus 5.5`）、推理強度標籤（如 `med`）、即時 Context 佔比（`ctx 45%`）、5 小時配額（`5h 48%`）、7 天配額（`7d 10%`）以及累積花費（`$64.20`）；兩側以精緻小 Badge 顯示 Codex 與 Antigravity 狀態。
-  - 聚焦於 **OpenAI Codex** 終端：展開顯示 Model 名稱（如 `gpt-6.1-sol`）、推理強度標籤（如 `med`）、7 天配額（`7d 36%`）；兩側以小 Badge 顯示 Claude 與 Antigravity。
-  - 聚焦於 **Google Antigravity** 終端：展開顯示 Model 名稱（如 `Gemini 3.8 Flash`）、5 小時剩餘配額（`5h 87%`）、7 天剩餘配額（`7d 82%`）；兩側以小 Badge 顯示 Claude 與 Codex。
-  - **一般終端／Neutral 模式**：三者以對齊的小膠囊徽章並列顯示，資訊一目了然。
-- **即時數據無縫同步**：
-  - Claude Code：讀取 session 寫出的 `~/.cache/team-monitor/claude-statusline-input.json`，並具備 `.claude.json` fallback。
-    - 檔案由你的 statusLine 指令寫入，和 [Team Monitor](https://github.com/andyhung0723/team/tree/main/integrations/team-monitor#額度) 用同一份，寫法看那裡。裡面有對話紀錄的位置和 Session ID，所以不放在 `/tmp`。
-    - 這個檔案由所有 session 共用，所以會各自記住最後一次的內容，再用終端機的 PID 對照 `<帳號>/sessions/<pid>.json`，只顯示目前聚焦的 session。
+  - 聚焦於 **Claude Code** 終端：展開顯示 Model 名稱（如 `Opus 5.5`）、推理強度標籤（如 `med`）、即時 Context 佔比（`ctx 45%`）、5 小時配額（`5h 48%`）和 7 天配額（`7d 10%`）；兩側以精緻小 Badge 顯示 Codex 與 Antigravity 狀態。
+  - 聚焦於 **OpenAI Codex** 終端：展開顯示 Model 名稱（如 `gpt-6.1-sol`）、推理強度標籤（如 `med`）、5 小時配額（方案有才顯示）和 7 天配額（`7d 36%`）；兩側以小 Badge 顯示 Claude 與 Antigravity。
+  - 聚焦於 **Google Antigravity** 終端：展開顯示 Model 名稱（如 `Gemini 3.8 Flash`）、5 小時配額（`5h 13%`）、7 天配額（`7d 18%`）；兩側以小 Badge 顯示 Claude 與 Codex。
+  - **一般終端／Neutral 模式**：三者以對齊的小膠囊徽章並列顯示。
+  - 電腦上沒有的工具不顯示。
+- **數字從哪裡來**：全部是 agent 留在你電腦上的資料，不讀登入資料，自己也不連網。家目錄裡的 `~/.claude*` 和 `~/.codex*` 各算一個帳號，不用設定。還沒有數字，或已經過了重置時間，就不顯示。
+  - Claude Code：讀取狀態列指令存下的 `~/.cache/herdr/claude-statusline.json`，寫法看[根目錄的說明](../README.zh-TW.md#4-即時更新-claude-code-的數字)。沒有這個檔案時，只有額度，沒有模型和 Context。
+    - 如果你的腳本原本存在別的位置，要改成這個路徑。
+    - 這個檔案由所有 session 共用，所以會各自記住最後一次的內容，再用終端機的 PID 對照 `<帳號>/sessions/<pid>.json`，只顯示目前聚焦的 session。對不到 PID 時（例如用別的程式包住 `claude` 來啟動），顯示最近回報過的 session，有好幾個帳號時可能是另一個帳號的。
     - Herdr 重開後，還沒回報過的 session 只顯示路徑和帳號配額，下次有動作才會出現模型和 Context。
-    - 聚焦在其他程式時，Claude 徽章沿用上一個看過的 session。已過重置時間的配額不顯示。
-    - 閒置的 session 會重寫舊的配額，同一個重置週期內取較大的值。
-  - Codex：即時讀取 `~/.codex/config.toml` 與 RPC/SQLite 統計。
-  - Antigravity：即時讀取 `~/.gemini/antigravity-cli/settings.json` 與 usage limit 探測。
+    - 聚焦在其他程式時，Claude 徽章沿用上一個看過的 session。
+    - 閒置的 session 會重寫舊的配額，這種數字不採用。
+  - Codex：讀取 `~/.codex*` 裡的設定和對話紀錄，不會啟動 `codex`。
+    - 有好幾個帳號時，用 `lsof` 看終端機裡的 Codex 開著哪個帳號的檔案。看不出來就不顯示模型和額度，免得顯示成別的帳號。
+    - 聚焦在其他程式時，Codex 徽章沿用上一個看過的帳號。
+  - Antigravity：讀取 `~/.gemini/antigravity-cli` 裡的設定，額度最多 5 分鐘執行一次 `agy` 來問。
 - **快捷交互**：
   - 滑鼠 Hover：顯示完整配額重置倒數（如 `resets in 2h 14m`）、詳細 Token 與 Cost 統計。
-  - 點擊任一 Agent 膠囊／徽章：直接開啟 `agent-quotas` 儀表板彈窗。
+  - 點擊任一 Agent 膠囊／徽章：開啟 `herdr-quotas` 的額度視窗。沒有裝 `herdr-quotas` 時，數字照常顯示，只是不能點。
 
 ### 2. 輸入法指示（IME Badge）
 - `mods/enhanced-status/ime-watcher.swift` 監聽 macOS 輸入法切換，把目前狀態寫入 `/tmp/herdr-ime.json`，狀態列再讀這個檔顯示 `注` / `倉` / `拼` / `ABC` 等 badge。

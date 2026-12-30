@@ -1,59 +1,182 @@
 // Agent Quotas mod for Herdr
-// Dual-mode: Compact Sidebar Widget or Detailed Popup Dialog for Claude Code and Codex.
+// A card in the sidebar and a window with every Claude Code, Codex and Antigravity quota.
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
+import { theme, props, closeOverlay, layout, openOverlay, setShared, shared, window } from "herdr";
 import {
-  theme, props, closeOverlay, openOverlay,
-  setShared, shared, window
-} from "herdr";
-import { collectAllQuotas } from "./collector.js";
+  accountSummary,
+  age,
+  antigravitySummary,
+  asOfNow,
+  expectedWindows,
+  formatTokenCount,
+  lastUsed,
+  money,
+  planName,
+  readLimits,
+  resetText,
+  windowName,
+} from "./collector.js";
 
 const OVERLAY_KEY = "agent-quotas.open-overlay";
+const NAMES = { claude: "Claude Code", codex: "Codex", antigravity: "Antigravity" };
+const REFRESH_EVERY_MS = 20_000;
+
+const EMPTY_TITLE = "No coding agents found";
+const EMPTY_HINT = "Quotas show up after you use Claude Code, Codex or Antigravity.";
+const READ_ERROR = "Couldn't read the quotas";
+const NO_NUMBERS_HINT = "Open /usage in this account once, or save your status line to keep it live. See the README.";
 
 function getBarColor(t, percent) {
+  if (percent === null) return t.dim;
   if (percent >= 90) return t.ansi1; // red / warning
   if (percent >= 70) return t.blocked || "#e3814f"; // yellow / warning
   return t.ansi2; // green / normal
+}
+
+const find = (node, id) =>
+  node?.id === id ? node : ((node?.children ?? []).map((child) => find(child, id)).find(Boolean) ?? null);
+
+// Dragging the sidebar's edge narrows it too, so this goes by its width
+const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
+
+const icon = (tool, size) => image(`mods/agent-quotas/${tool}.svg`).w(size).h(size).flex_none();
+
+const gauge = (t, size) => svg("mods/agent-quotas/gauge.svg").size(size).flex_none().text_color(t.accent);
+
+function bar(t, percent, height, track) {
+  return h_flex()
+    .h(height)
+    .w_full()
+    .rounded(height / 2)
+    .bg(track)
+    .overflow_hidden()
+    .when(percent !== null, (el) =>
+      el.child(
+        div()
+          .h_full()
+          .w(`${Math.max(2, Math.min(100, percent))}%`)
+          .bg(getBarColor(t, percent))
+          .rounded(height / 2),
+      ),
+    );
+}
+
+const line = (left, right) => h_flex().items_center().justify_between().gap(8).child(left).child(right);
+
+const box = (t) => v_flex().p(8).gap(6).rounded(6).bg(t.background);
+
+const label = (t, text, color = t.accent) => div().text_size(11.5).font_semibold().text_color(color).child(text);
+
+function meter(t, limit) {
+  const used = limit.used === null ? "—" : `${limit.used}% used`;
+  const resets = resetText(limit);
+  return box(t)
+    .child(
+      line(
+        h_flex()
+          .gap(6)
+          .items_center()
+          .child(label(t, `${windowName(limit.minutes, "card")}:`))
+          .child(div().text_size(12).font_medium().text_color(getBarColor(t, limit.used)).child(used)),
+        div()
+          .text_size(10.5)
+          .text_color(t.dim)
+          .when(Boolean(resets), (el) => el.px(5).py(1).rounded(4).bg(t.surface).child(resets)),
+      ),
+    )
+    .child(bar(t, limit.used, 6, t.surface));
+}
+
+function metric(t, name, value) {
+  return v_flex()
+    .flex_1()
+    .p(10)
+    .rounded(6)
+    .bg(t.background)
+    .gap(2)
+    .child(div().text_size(11).text_color(t.dim).child(name))
+    .child(div().text_size(17).font_semibold().text_color(t.foreground).child(value));
+}
+
+/** Two in a row. The only one gets the whole row. */
+function inPairs(cards, gap) {
+  if (cards.length < 2) return cards;
+  const rows = [];
+  for (let i = 0; i < cards.length; i += 2) {
+    const [left, right = div()] = cards.slice(i, i + 2);
+    rows.push(h_flex().items_stretch().gap(gap).child(left.w("50%").min_w(0)).child(right.w("50%").min_w(0)));
+  }
+  return rows;
 }
 
 export default class AgentQuotas extends View {
   init(initialProps, cx) {
     const p = initialProps ?? props() ?? {};
     this.overlayId = p.overlay ?? null;
-    this.role = p.role ?? (this.overlayId ? "dialog" : "dialog");
+    this.role = p.role ?? "dialog";
     this.data = p.initialData ?? null;
-    this.loading = !this.data;
     this.error = null;
+    this.asking = false;
+    this.round = null;
+    this.isClosed = false;
 
     this.handle = cx.focus_handle();
     if (this.role === "dialog") {
       this.handle.focus();
     }
 
-    this.refresh(cx);
-
-    // Auto refresh every 20 seconds
-    cx.timer.every(20000, (cx) => {
+    // Codex is only asked when someone opens the window or presses Refresh
+    this.refresh(cx, this.overlayId ? ["codex"] : []);
+    cx.timer.every(REFRESH_EVERY_MS, (cx) => {
       if (window()?.visible !== false) this.refresh(cx);
     });
   }
 
-  refresh(cx) {
-    this.loading = true;
+  /** Quiet unless there is a tool to ask. A press on Refresh waits for a quiet round, and the
+   *  next press does nothing until that one is done. */
+  refresh(cx, ask = []) {
+    if (this.asking || (this.round && !ask.length)) return;
+    this.asking = ask.length > 0;
     cx.notify();
 
-    cx.spawn(async (cx) => {
-      try {
-        const result = await collectAllQuotas();
-        this.data = result;
-        this.error = null;
-      } catch (err) {
-        this.error = String(err);
-      } finally {
-        this.loading = false;
+    const before = this.round;
+    const round = new Promise((done) => {
+      cx.spawn(async (cx) => {
+        const justAsked = (await before) ?? [];
+        const missing = ask.filter((tool) => !justAsked.includes(tool));
+        const asked = await this.update(cx, missing);
+        if (this.round === round) {
+          this.round = null;
+          this.asking = false;
+        }
         cx.notify();
-      }
+        done(asked);
+      });
     });
+    this.round = round;
+  }
+
+  /** The tools are asked separately, so that a slow one doesn't hold up the others */
+  async update(cx, ask) {
+    await this.read(cx);
+    if (this.isClosed) return [];
+    const answers = ask.map((tool) => this.read(cx, tool, "--now"));
+    const isDue = this.data?.antigravity?.due && !ask.includes("antigravity");
+    if (isDue) answers.push(this.read(cx, "antigravity"));
+    await Promise.all(answers);
+    return isDue ? [...ask, "antigravity"] : ask;
+  }
+
+  async read(cx, tool, ...options) {
+    try {
+      const found = await readLimits(...(tool ? ["--ask", tool, ...options] : []));
+      this.data = tool && this.data ? { ...this.data, [tool]: found[tool] } : found;
+      this.error = null;
+    } catch (err) {
+      this.error = err.message ?? String(err);
+    }
+    cx.notify();
   }
 
   openDetailedDialog() {
@@ -74,25 +197,24 @@ export default class AgentQuotas extends View {
 
   close() {
     if (this.overlayId) {
+      this.isClosed = true;
       closeOverlay(this.overlayId);
       setShared(OVERLAY_KEY, null);
     }
   }
 
-  // --- Render Compact Widget (Sidebar) ---
-  renderWidget(t, cx) {
-    const claude = this.data?.claude;
-    const codex = this.data?.codex;
-    const antigravity = this.data?.antigravity;
-
-    const claudePercent = claude?.primaryPercent ?? 0;
-    const claudeColor = getBarColor(t, claudePercent);
-
-    const codexPercent = codex?.primaryPercent ?? 0;
-    const codexColor = getBarColor(t, codexPercent);
-
-    const antigravityPercent = antigravity?.primaryPercent ?? 0;
-    const antigravityColor = getBarColor(t, antigravityPercent);
+  // --- Compact card in the sidebar ---
+  renderWidget(t) {
+    const { claude, codex, antigravity } = asOfNow(this.data ?? { claude: [], codex: [], antigravity: null });
+    const isNarrow = narrow();
+    const rows = [];
+    for (const [tool, accounts] of Object.entries({ claude, codex })) {
+      if (!accounts.length) continue;
+      const account = lastUsed(accounts);
+      const name = accounts.length > 1 ? account.name : "";
+      rows.push(this.widgetRow(t, tool, name, accountSummary(account), isNarrow));
+    }
+    if (antigravity) rows.push(this.widgetRow(t, "antigravity", "", antigravitySummary(antigravity), isNarrow));
 
     return v_flex()
       .id("agent-quotas-widget")
@@ -106,190 +228,58 @@ export default class AgentQuotas extends View {
       .cursor_pointer()
       .hover((s) => s.bg(t.raised))
       .on_click(() => this.openDetailedDialog())
-      // Widget Header
       .child(
-        h_flex()
-          .items_center()
-          .justify_between()
-          .child(
-            h_flex()
-              .gap(6)
-              .items_center()
-              .child(svg("mods/agent-quotas/gauge.svg").size(14).flex_none().text_color(t.accent))
-              .child(div().font_semibold().text_size(11.5).text_color(t.foreground).child("Agent Quotas"))
-          )
-          .child(
-            div()
-              .text_size(10.5)
-              .text_color(t.dim)
-              .child(this.loading ? "Updating…" : "Details ↗")
-          )
-      )
-      // Row 1: Claude Code
-      .child(
-        v_flex()
-          .gap(2)
-          .child(
-            h_flex()
-              .items_center()
-              .justify_between()
-              .child(
-                h_flex()
-                  .gap(5)
-                  .items_center()
-                  .child(image("custom-icons/claude.svg").w(12).h(12).flex_none())
-                  .child(div().text_size(11).font_medium().text_color(t.foreground).child("Claude Code"))
-              )
-              .child(
-                div()
-                  .text_size(10.5)
-                  .font_medium()
-                  .text_color(claudeColor)
-                  .child(
-                    !claude?.available
-                      ? "Offline"
-                      : claude?.isConsumingCredit
-                      ? `Credit: ${claude.credit.used} (${claude.credit.percent}%)`
-                      : claude?.hasFiveHour
-                      ? `5h: ${claude.fiveHour.percent}%`
-                      : claude?.hasWeek
-                      ? `Week: ${claude.week.percent}%`
-                      : claude?.hasCredit
-                      ? `Credit: ${claude.credit.used} (${claude.credit.percent}%)`
-                      : "Offline"
-                  )
-              )
-          )
-          // Progress bar track
-          .child(
-            h_flex()
-              .h(4)
-              .w_full()
-              .rounded(2)
-              .bg(t.background)
-              .overflow_hidden()
-              .child(
-                div()
-                  .h_full()
-                  .w(`${Math.max(2, Math.min(100, claudePercent))}%`)
-                  .bg(claudeColor)
-                  .rounded(2)
-              )
-          )
-      )
-      // Row 2: Codex
-      .child(
-        v_flex()
-          .gap(2)
-          .child(
-            h_flex()
-              .items_center()
-              .justify_between()
-              .child(
-                h_flex()
-                  .gap(5)
-                  .items_center()
-                  .child(image("custom-icons/codex.svg").w(12).h(12).flex_none())
-                  .child(div().text_size(11).font_medium().text_color(t.foreground).child(`Codex (${codex?.plan || "PROLITE"})`))
-              )
-              .child(
-                div()
-                  .text_size(10.5)
-                  .font_medium()
-                  .text_color(codex?.hasWeek ? codexColor : t.muted)
-                  .child(
-                    codex?.hasWeek
-                      ? `Week: ${codex.week.percent}%`
-                      : codex?.formattedTokens
-                      ? `${codex.formattedTokens} tok`
-                      : "-"
-                  )
-              )
-          )
-          // Progress bar track if hasWeek
-          .when(Boolean(codex?.hasWeek), (el) =>
-            el.child(
+        isNarrow
+          ? h_flex().justify_center().child(gauge(t, 14))
+          : line(
               h_flex()
-                .h(4)
-                .w_full()
-                .rounded(2)
-                .bg(t.background)
-                .overflow_hidden()
-                .child(
-                  div()
-                    .h_full()
-                    .w(`${Math.max(2, Math.min(100, codexPercent))}%`)
-                    .bg(codexColor)
-                    .rounded(2)
-                )
-            )
-          )
+                .gap(6)
+                .items_center()
+                .child(gauge(t, 14))
+                .child(div().font_semibold().text_size(11.5).text_color(t.foreground).child("Agent Quotas")),
+              div()
+                .text_size(10.5)
+                .text_color(t.dim)
+                .child(this.data || this.error ? "Details ↗" : "Updating…"),
+            ),
       )
-      // Row 3: Antigravity
-      .child(
-        v_flex()
-          .gap(2)
-          .child(
-            h_flex()
-              .items_center()
-              .justify_between()
-              .child(
-                h_flex()
-                  .gap(5)
-                  .items_center()
-                  .child(image("custom-icons/antigravity.svg").w(12).h(12).flex_none())
-                  .child(div().text_size(11).font_medium().text_color(t.foreground).child("Antigravity"))
-              )
-              .child(
-                div()
-                  .text_size(10.5)
-                  .font_medium()
-                  .text_color(antigravityColor)
-                  .child(
-                    antigravity?.primaryLabel
-                      ? `${antigravity.primaryLabel}: ${antigravity.primaryPercent}% (${antigravity.primaryRemainingPercent}% left)`
-                      : antigravity?.hasFiveHour
-                      ? `5h: ${antigravity.fiveHour.percent}% (${antigravity.fiveHour.remainingPercent}% left)`
-                      : antigravity?.hasWeek
-                      ? `Week: ${antigravity.week.percent}% (${antigravity.week.remainingPercent}% left)`
-                      : antigravity?.formattedSteps
-                      ? `${antigravity.formattedSteps} steps`
-                      : "-"
-                  )
-              )
-          )
-          .when(Boolean(antigravity?.hasFiveHour || antigravity?.hasWeek), (el) =>
-            el.child(
-              h_flex()
-                .h(4)
-                .w_full()
-                .rounded(2)
-                .bg(t.background)
-                .overflow_hidden()
-                .child(
-                  div()
-                    .h_full()
-                    .w(`${Math.max(2, Math.min(100, antigravityPercent))}%`)
-                    .bg(antigravityColor)
-                    .rounded(2)
-                )
-            )
-          )
+      .children(rows)
+      .when(Boolean(this.data || this.error) && !rows.length && !isNarrow, (el) =>
+        el.child(
+          div()
+            .text_size(11)
+            .text_color(t.dim)
+            .child(this.data ? EMPTY_TITLE : READ_ERROR),
+        ),
       );
   }
 
-  // --- Render Full Dialog (Popup / Overlay) ---
-  renderDialog(t, cx) {
-    const claude = this.data?.claude;
-    const codex = this.data?.codex;
-    const antigravity = this.data?.antigravity;
+  widgetRow(t, tool, account, { text, used }, isNarrow) {
+    const name = account ? `${NAMES[tool]} · ${account}` : NAMES[tool];
+    const value = isNarrow ? (used === null ? "—" : `${used}%`) : text;
+    return v_flex()
+      .id(`quota-row-${tool}`)
+      .tooltip(`${name} ${text}`)
+      .gap(2)
+      .child(
+        line(
+          h_flex()
+            .flex_1()
+            .min_w(0)
+            .gap(5)
+            .items_center()
+            .child(icon(tool, 12))
+            .when(!isNarrow, (el) =>
+              el.child(div().min_w(0).truncate().text_size(11).font_medium().text_color(t.foreground).child(name)),
+            ),
+          div().flex_none().text_size(10.5).font_medium().text_color(getBarColor(t, used)).child(value),
+        ),
+      )
+      .child(bar(t, used, 4, t.background));
+  }
 
-    const fiveHourPercent = claude?.fiveHour?.percent ?? 0;
-    const fiveHourColor = getBarColor(t, fiveHourPercent);
-
-    const sevenDayPercent = claude?.week?.percent ?? 0;
-    const sevenDayColor = getBarColor(t, sevenDayPercent);
-
+  // --- Window ---
+  renderDialog(t) {
     return v_flex()
       .id("agent-quotas-dialog")
       .track_focus(this.handle)
@@ -307,709 +297,248 @@ export default class AgentQuotas extends View {
           cx.stop_propagation();
         }
       })
-      // Header
-      .child(
-        h_flex()
-          .h(46)
-          .flex_none()
-          .px(16)
-          .gap(8)
-          .items_center()
-          .bg(t.surface)
-          .border_b(1)
-          .border_color(t.border)
-          .child(svg("mods/agent-quotas/gauge.svg").size(19).flex_none().text_color(t.accent))
-          .child(
-            div()
-              .font_semibold()
-              .text_size(14)
-              .text_color(t.foreground)
-              .child("Coding Agent Quotas & Usage")
-          )
-          .child(div().flex_1())
-          // Refresh Button
-          .child(
-            h_flex()
-              .px(8)
-              .h(26)
-              .rounded(5)
-              .items_center()
-              .cursor_pointer()
-              .hover((s) => s.bg(t.hover))
-              .on_click((_e, cx) => this.refresh(cx))
-              .child(div().text_size(12).text_color(t.muted).child(this.loading ? "Refreshing…" : "↻ Refresh"))
-          )
-          // Close Button
-          .child(
-            h_flex()
-              .w(26)
-              .h(26)
-              .rounded(5)
-              .items_center()
-              .justify_center()
-              .cursor_pointer()
-              .hover((s) => s.bg(t.hover))
-              .on_click(() => this.close())
-              .child(div().text_size(14).text_color(t.muted).child("✕"))
-          )
-      )
-      // Cards Container
-      .child(
-        v_flex()
-          .flex_1()
-          .min_h(0)
-          .overflow_y_scrollbar()
-          .p(16)
-          .gap(14)
-          // --- Card 1: Claude Code ---
-          .child(
-            v_flex()
-              .p(14)
-              .gap(10)
-              .rounded(10)
-              .bg(t.surface)
-              .border_1()
-              .border_color(t.border)
-              // Header line
-              .child(
-                h_flex()
-                  .items_center()
-                  .justify_between()
-                  .child(
-                    h_flex()
-                      .gap(8)
-                      .items_center()
-                      .child(image("custom-icons/claude.svg").w(18).h(18).flex_none())
-                      .child(div().font_semibold().text_size(14).text_color(t.foreground).child("Claude Code"))
-                      .child(
-                        div()
-                          .px(6)
-                          .py(1)
-                          .rounded(4)
-                          .bg(t.raised)
-                          .text_size(10.5)
-                          .text_color(t.dim)
-                          .child(claude?.tier || "Official")
-                      )
-                  )
-                  .child(
-                    div()
-                      .text_size(11)
-                      .text_color(t.dim)
-                      .child(claude?.org ? `Org: ${claude.org}` : "")
-                  )
-              )
-              // Dimension: 5hr (shown only if available)
-              .when(Boolean(claude?.hasFiveHour), (el) =>
-                el.child(
-                  v_flex()
-                    .p(8)
-                    .gap(6)
-                    .rounded(6)
-                    .bg(t.background)
-                    .child(
-                      h_flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                          h_flex()
-                            .gap(6)
-                            .items_center()
-                            .child(div().text_size(11.5).font_semibold().text_color(t.accent).child("5hr Window:"))
-                            .child(div().text_size(12).font_medium().text_color(fiveHourColor).child(`${fiveHourPercent}% used`))
-                        )
-                        .when(Boolean(claude.fiveHour.timeRemaining), (tEl) =>
-                          tEl.child(
-                            div()
-                              .px(5)
-                              .py(1)
-                              .rounded(4)
-                              .bg(t.surface)
-                              .text_size(10.5)
-                              .text_color(t.dim)
-                              .child(`Resets ${claude.fiveHour.timeRemaining}`)
-                          )
-                        )
-                    )
-                    .child(
-                      h_flex()
-                        .h(6)
-                        .w_full()
-                        .rounded(3)
-                        .bg(t.surface)
-                        .overflow_hidden()
-                        .child(
-                          div()
-                            .h_full()
-                            .w(`${Math.max(1, Math.min(100, fiveHourPercent))}%`)
-                            .bg(fiveHourColor)
-                            .rounded(3)
-                        )
-                    )
-                )
-              )
-              // Dimension: week (shown only if available)
-              .when(Boolean(claude?.hasWeek), (el) =>
-                el.child(
-                  v_flex()
-                    .p(8)
-                    .gap(6)
-                    .rounded(6)
-                    .bg(t.background)
-                    .child(
-                      h_flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                          h_flex()
-                            .gap(6)
-                            .items_center()
-                            .child(div().text_size(11.5).font_semibold().text_color(t.accent).child("Week Limit:"))
-                            .child(div().text_size(12).font_medium().text_color(sevenDayColor).child(`${sevenDayPercent}% used`))
-                        )
-                        .when(Boolean(claude.week.timeRemaining), (tEl) =>
-                          tEl.child(
-                            div()
-                              .px(5)
-                              .py(1)
-                              .rounded(4)
-                              .bg(t.surface)
-                              .text_size(10.5)
-                              .text_color(t.dim)
-                              .child(`Resets ${claude.week.timeRemaining}`)
-                          )
-                        )
-                    )
-                    .child(
-                      h_flex()
-                        .h(6)
-                        .w_full()
-                        .rounded(3)
-                        .bg(t.surface)
-                        .overflow_hidden()
-                        .child(
-                          div()
-                            .h_full()
-                            .w(`${Math.max(1, Math.min(100, sevenDayPercent))}%`)
-                            .bg(sevenDayColor)
-                            .rounded(3)
-                        )
-                    )
-                )
-              )
-              // Dimension: credit (shown only if purchased / enabled)
-              .when(Boolean(claude?.hasCredit), (eEl) => {
-                const creditPercent = claude.credit.percent ?? 0;
-                const creditColor = getBarColor(t, creditPercent);
-                return eEl.child(
-                  v_flex()
-                    .p(8)
-                    .gap(6)
-                    .rounded(6)
-                    .bg(t.background)
-                    .child(
-                      h_flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                          h_flex()
-                            .gap(6)
-                            .items_center()
-                            .child(div().text_size(11.5).font_semibold().text_color(t.accent).child("Extra Credit Spend:"))
-                            .child(
-                              div()
-                                .text_size(12)
-                                .font_medium()
-                                .text_color(t.foreground)
-                                .child(`${claude.credit.used} / ${claude.credit.limit}`)
-                            )
-                        )
-                        .child(
-                          div()
-                            .text_size(11.5)
-                            .font_medium()
-                            .text_color(creditColor)
-                            .child(`${creditPercent}% used`)
-                        )
-                    )
-                    .child(
-                      h_flex()
-                        .h(6)
-                        .w_full()
-                        .rounded(3)
-                        .bg(t.surface)
-                        .overflow_hidden()
-                        .child(
-                          div()
-                            .h_full()
-                            .w(`${Math.max(1, Math.min(100, creditPercent))}%`)
-                            .bg(creditColor)
-                            .rounded(3)
-                        )
-                    )
-                );
-              })
-          )
-          // --- Card 2: Codex ---
-          .child(
-            v_flex()
-              .p(14)
-              .gap(10)
-              .rounded(10)
-              .bg(t.surface)
-              .border_1()
-              .border_color(t.border)
-              .child(
-                h_flex()
-                  .items_center()
-                  .justify_between()
-                  .child(
-                    h_flex()
-                      .gap(8)
-                      .items_center()
-                      .child(image("custom-icons/codex.svg").w(18).h(18).flex_none())
-                      .child(div().font_semibold().text_size(14).text_color(t.foreground).child("Codex"))
-                      .child(
-                        div()
-                          .px(6)
-                          .py(1)
-                          .rounded(4)
-                          .bg(t.raised)
-                          .text_size(10.5)
-                          .text_color(t.dim)
-                          .child(codex?.plan || "PROLITE")
-                      )
-                  )
-                  .child(
-                    div()
-                      .text_size(11)
-                      .text_color(t.dim)
-                      .child(`Model: ${codex?.model || "GPT-5"}`)
-                  )
-              )
-              // Week Quota line (if hasWeek)
-              .when(Boolean(codex?.hasWeek), (wEl) =>
-                wEl.child(
-                  v_flex()
-                    .gap(4)
-                    .child(
-                      h_flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                          h_flex()
-                            .gap(6)
-                            .items_center()
-                            .child(div().text_size(12).font_medium().text_color(t.foreground).child("7-Day Rolling Usage"))
-                            .child(
-                              div()
-                                .text_size(11)
-                                .text_color(t.dim)
-                                .child(codex.week.timeRemaining ? `(resets ${codex.week.timeRemaining})` : "")
-                            )
-                        )
-                        .child(
-                          div()
-                            .text_size(12)
-                            .font_semibold()
-                            .text_color(getBarColor(t, codex.week.percent))
-                            .child(`${codex.week.percent}%`)
-                        )
-                    )
-                    .child(
-                      h_flex()
-                        .h(6)
-                        .w_full()
-                        .rounded(3)
-                        .bg(t.background)
-                        .overflow_hidden()
-                        .child(
-                          div()
-                            .h_full()
-                            .w(`${Math.max(2, Math.min(100, codex.week.percent))}%`)
-                            .bg(getBarColor(t, codex.week.percent))
-                            .rounded(3)
-                        )
-                    )
-                )
-              )
-              // Reset credits banner (if available)
-              .when(Boolean(codex?.resetCredits && codex.resetCredits > 0), (rEl) =>
-                rEl.child(
-                  h_flex()
-                    .p(8)
-                    .rounded(6)
-                    .bg(t.background)
-                    .items_center()
-                    .justify_between()
-                    .child(
-                      h_flex()
-                        .gap(6)
-                        .items_center()
-                        .child(div().text_size(11.5).font_semibold().text_color(t.ansi2).child("✨ Free Resets:"))
-                        .child(
-                          div()
-                            .text_size(12)
-                            .font_medium()
-                            .text_color(t.foreground)
-                            .child(`${codex.resetCredits} available`)
-                        )
-                    )
-                    .child(
-                      div()
-                        .text_size(11)
-                        .text_color(t.dim)
-                        .child("Full quota reset granted")
-                    )
-                )
-              )
-              // Metrics line
-              .child(
-                h_flex()
-                  .gap(10)
-                  .child(
-                    v_flex()
-                      .flex_1()
-                      .p(10)
-                      .rounded(6)
-                      .bg(t.background)
-                      .gap(2)
-                      .child(div().text_size(11).text_color(t.dim).child("Today's Token Volume"))
-                      .child(div().text_size(17).font_semibold().text_color(t.foreground).child(codex?.formattedTokens || "0"))
-                  )
-                  .child(
-                    v_flex()
-                      .flex_1()
-                      .p(10)
-                      .rounded(6)
-                      .bg(t.background)
-                      .gap(2)
-                      .child(div().text_size(11).text_color(t.dim).child("Today's Active Turns"))
-                      .child(div().text_size(17).font_semibold().text_color(t.foreground).child(String(codex?.turnsToday || 0)))
-                  )
-              )
-          )
-          // --- Card 3: Antigravity ---
-          .child(
-            v_flex()
-              .p(14)
-              .gap(10)
-              .rounded(10)
-              .bg(t.surface)
-              .border_1()
-              .border_color(t.border)
-              // Header line
-              .child(
-                h_flex()
-                  .items_center()
-                  .justify_between()
-                  .child(
-                    h_flex()
-                      .gap(8)
-                      .items_center()
-                      .child(image("custom-icons/antigravity.svg").w(18).h(18).flex_none())
-                      .child(div().font_semibold().text_size(14).text_color(t.foreground).child("Antigravity"))
-                      .child(
-                        div()
-                          .px(6)
-                          .py(1)
-                          .rounded(4)
-                          .bg(t.raised)
-                          .text_size(10.5)
-                          .text_color(t.dim)
-                          .child(antigravity?.tier || "Standard")
-                      )
-                  )
-                  .child(
-                    div()
-                      .text_size(11)
-                      .text_color(t.dim)
-                      .child(`Model: ${antigravity?.model || "Gemini"}`)
-                  )
-              )
-              // All Model Quota Groups (if available from CLI)
-              .when(Boolean(antigravity?.groups?.length > 0), (gContainer) =>
-                gContainer.child(
-                  v_flex()
-                    .gap(8)
-                    .children(
-                      antigravity.groups.map((grp) =>
-                        v_flex()
-                          .p(8)
-                          .gap(6)
-                          .rounded(6)
-                          .bg(t.background)
-                          .border_1()
-                          .border_color(grp.active ? t.accent : t.border)
-                          .child(
-                            h_flex()
-                              .items_center()
-                              .justify_between()
-                              .child(
-                                h_flex()
-                                  .gap(6)
-                                  .items_center()
-                                  .child(
-                                    div()
-                                      .text_size(12)
-                                      .font_semibold()
-                                      .text_color(grp.active ? t.accent : t.foreground)
-                                      .child(grp.name)
-                                  )
-                                  .when(Boolean(grp.active), (bEl) =>
-                                    bEl.child(
-                                      div()
-                                        .px(5)
-                                        .py(1)
-                                        .rounded(4)
-                                        .bg(t.accent)
-                                        .text_size(9.5)
-                                        .font_semibold()
-                                        .text_color(t.accent_foreground)
-                                        .child("ACTIVE")
-                                    )
-                                  )
-                              )
-                          )
-                          .when(Boolean(grp.fiveHour), (fEl) =>
-                            fEl.child(
-                              v_flex()
-                                .gap(3)
-                                .child(
-                                  h_flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .child(
-                                      h_flex()
-                                        .gap(6)
-                                        .items_center()
-                                        .child(div().text_size(11).text_color(t.foreground).child("5-Hour Window"))
-                                        .child(
-                                          div()
-                                            .text_size(10.5)
-                                            .text_color(t.dim)
-                                            .child(grp.fiveHour.timeRemaining ? `(resets ${grp.fiveHour.timeRemaining})` : "")
-                                        )
-                                    )
-                                    .child(
-                                      div()
-                                        .text_size(11)
-                                        .font_semibold()
-                                        .text_color(getBarColor(t, grp.fiveHour.percent))
-                                        .child(`${grp.fiveHour.percent}% (${grp.fiveHour.remainingPercent}% left)`)
-                                    )
-                                )
-                                .child(
-                                  h_flex()
-                                    .h(5)
-                                    .w_full()
-                                    .rounded(3)
-                                    .bg(t.surface)
-                                    .overflow_hidden()
-                                    .child(
-                                      div()
-                                        .h_full()
-                                        .w(`${Math.max(2, Math.min(100, grp.fiveHour.percent))}%`)
-                                        .bg(getBarColor(t, grp.fiveHour.percent))
-                                        .rounded(3)
-                                    )
-                                )
-                            )
-                          )
-                          .when(Boolean(grp.weekly), (wEl) =>
-                            wEl.child(
-                              v_flex()
-                                .gap(3)
-                                .child(
-                                  h_flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .child(
-                                      h_flex()
-                                        .gap(6)
-                                        .items_center()
-                                        .child(div().text_size(11).text_color(t.foreground).child("Weekly Window"))
-                                        .child(
-                                          div()
-                                            .text_size(10.5)
-                                            .text_color(t.dim)
-                                            .child(grp.weekly.timeRemaining ? `(resets ${grp.weekly.timeRemaining})` : "")
-                                        )
-                                    )
-                                    .child(
-                                      div()
-                                        .text_size(11)
-                                        .font_semibold()
-                                        .text_color(getBarColor(t, grp.weekly.percent))
-                                        .child(`${grp.weekly.percent}% (${grp.weekly.remainingPercent}% left)`)
-                                    )
-                                )
-                                .child(
-                                  h_flex()
-                                    .h(5)
-                                    .w_full()
-                                    .rounded(3)
-                                    .bg(t.surface)
-                                    .overflow_hidden()
-                                    .child(
-                                      div()
-                                        .h_full()
-                                        .w(`${Math.max(2, Math.min(100, grp.weekly.percent))}%`)
-                                        .bg(getBarColor(t, grp.weekly.percent))
-                                        .rounded(3)
-                                    )
-                                )
-                            )
-                          )
-                      )
-                    )
-                )
-              )
-              // Fallback: 5-Hour Limit Quota line (if no groups array)
-              .when(Boolean(!antigravity?.groups?.length && antigravity?.hasFiveHour), (fEl) =>
-                fEl.child(
-                  v_flex()
-                    .gap(4)
-                    .child(
-                      h_flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                          h_flex()
-                            .gap(6)
-                            .items_center()
-                            .child(div().text_size(12).font_medium().text_color(t.foreground).child("5-Hour Rolling Limit"))
-                            .child(
-                              div()
-                                .text_size(11)
-                                .text_color(t.dim)
-                                .child(antigravity.fiveHour.timeRemaining ? `(resets ${antigravity.fiveHour.timeRemaining})` : "")
-                            )
-                        )
-                        .child(
-                          div()
-                            .text_size(12)
-                            .font_semibold()
-                            .text_color(getBarColor(t, antigravity.fiveHour.percent))
-                            .child(`${antigravity.fiveHour.percent}% (${antigravity.fiveHour.remainingPercent}% left)`)
-                        )
-                    )
-                    .child(
-                      h_flex()
-                        .h(6)
-                        .w_full()
-                        .rounded(3)
-                        .bg(t.background)
-                        .overflow_hidden()
-                        .child(
-                          div()
-                            .h_full()
-                            .w(`${Math.max(2, Math.min(100, antigravity.fiveHour.percent))}%`)
-                            .bg(getBarColor(t, antigravity.fiveHour.percent))
-                            .rounded(3)
-                        )
-                    )
-                )
-              )
-              // Fallback: Weekly Quota line (if no groups array)
-              .when(Boolean(!antigravity?.groups?.length && antigravity?.hasWeek), (wEl) =>
-                wEl.child(
-                  v_flex()
-                    .gap(4)
-                    .child(
-                      h_flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                          h_flex()
-                            .gap(6)
-                            .items_center()
-                            .child(div().text_size(12).font_medium().text_color(t.foreground).child("Weekly Rolling Limit"))
-                            .child(
-                              div()
-                                .text_size(11)
-                                .text_color(t.dim)
-                                .child(antigravity.week.timeRemaining ? `(resets ${antigravity.week.timeRemaining})` : "")
-                            )
-                        )
-                        .child(
-                          div()
-                            .text_size(12)
-                            .font_semibold()
-                            .text_color(getBarColor(t, antigravity.week.percent))
-                            .child(`${antigravity.week.percent}% (${antigravity.week.remainingPercent}% left)`)
-                        )
-                    )
-                    .child(
-                      h_flex()
-                        .h(6)
-                        .w_full()
-                        .rounded(3)
-                        .bg(t.background)
-                        .overflow_hidden()
-                        .child(
-                          div()
-                            .h_full()
-                            .w(`${Math.max(2, Math.min(100, antigravity.week.percent))}%`)
-                            .bg(getBarColor(t, antigravity.week.percent))
-                            .rounded(3)
-                        )
-                    )
-                )
-              )
-              // Metrics line
-              .child(
-                h_flex()
-                  .gap(10)
-                  .child(
-                    v_flex()
-                      .flex_1()
-                      .p(10)
-                      .rounded(6)
-                      .bg(t.background)
-                      .gap(2)
-                      .child(div().text_size(11).text_color(t.dim).child("Today's Steps"))
-                      .child(div().text_size(17).font_semibold().text_color(t.foreground).child(antigravity?.formattedSteps || "0"))
-                  )
-                  .child(
-                    v_flex()
-                      .flex_1()
-                      .p(10)
-                      .rounded(6)
-                      .bg(t.background)
-                      .gap(2)
-                      .child(div().text_size(11).text_color(t.dim).child("Active Sessions"))
-                      .child(div().text_size(17).font_semibold().text_color(t.foreground).child(String(antigravity?.sessionsToday || 0)))
-                  )
-              )
-          )
-      )
-      // Footer hint
+      .child(this.renderHeader(t))
+      .child(v_flex().flex_1().min_h(0).overflow_y_scrollbar().p(16).gap(14).children(this.renderCards(t)))
       .child(
         h_flex()
           .h(30)
           .flex_none()
           .px(16)
           .items_center()
-          .justify_between()
+          .justify_end()
           .bg(t.surface)
           .border_t(1)
           .border_color(t.border)
-          .child(
-            div()
-              .text_size(11)
-              .text_color(t.dim)
-              .child(this.data?.updatedAt ? `Last refreshed: ${new Date(this.data.updatedAt).toLocaleTimeString()}` : "")
-          )
-          .child(div().text_size(11).text_color(t.dim).child("Press Esc to close"))
+          .child(div().text_size(11).text_color(t.dim).child("Press Esc to close")),
       );
   }
 
-  render(cx) {
+  renderHeader(t) {
+    const button = (id) =>
+      h_flex()
+        .id(id)
+        .h(26)
+        .rounded(5)
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover((s) => s.bg(t.hover));
+    const isRefreshing = this.asking || !(this.data || this.error);
+
+    return h_flex()
+      .h(46)
+      .flex_none()
+      .px(16)
+      .gap(8)
+      .items_center()
+      .bg(t.surface)
+      .border_b(1)
+      .border_color(t.border)
+      .child(gauge(t, 19))
+      .child(div().font_semibold().text_size(14).text_color(t.foreground).child("Coding Agent Quotas & Usage"))
+      .child(div().flex_1())
+      .child(
+        button("quota-refresh")
+          .px(8)
+          .on_click((_e, cx) => this.refresh(cx, ["codex", "antigravity"]))
+          .child(
+            div()
+              .text_size(12)
+              .text_color(t.muted)
+              .child(isRefreshing ? "Refreshing…" : "↻ Refresh"),
+          ),
+      )
+      .child(
+        button("quota-close")
+          .w(26)
+          .on_click(() => this.close())
+          .child(div().text_size(14).text_color(t.muted).child("✕")),
+      );
+  }
+
+  renderCards(t) {
+    if (!this.data) return this.error ? [this.message(t, READ_ERROR, this.error)] : [];
+    const { claude, codex, antigravity } = asOfNow(this.data);
+    const cards = [
+      ...inPairs(
+        claude.map((account) => this.claudeCard(t, account, claude.length > 1)),
+        14,
+      ),
+      ...inPairs(
+        codex.map((account) => this.codexCard(t, account, codex.length > 1)),
+        14,
+      ),
+    ];
+    if (antigravity) cards.push(this.antigravityCard(t, antigravity));
+    return cards.length ? cards : [this.message(t, EMPTY_TITLE, EMPTY_HINT)];
+  }
+
+  message(t, title, detail) {
+    return v_flex()
+      .p(40)
+      .gap(6)
+      .items_center()
+      .child(gauge(t, 24))
+      .child(div().text_size(14).font_semibold().text_color(t.foreground).child(title))
+      .child(div().text_size(12).text_color(t.dim).child(detail));
+  }
+
+  card(t, tool, { id, tag = "", at }) {
+    return v_flex()
+      .id(`quota-${id}`)
+      .p(14)
+      .gap(10)
+      .rounded(10)
+      .bg(t.surface)
+      .border_1()
+      .border_color(t.border)
+      .child(
+        line(
+          h_flex()
+            .flex_1()
+            .min_w(0)
+            .gap(8)
+            .items_center()
+            .child(icon(tool, 18))
+            .child(div().flex_none().font_semibold().text_size(14).text_color(t.foreground).child(NAMES[tool]))
+            .when(Boolean(tag), (el) =>
+              el.child(
+                div()
+                  .id(`quota-tag-${id}`)
+                  .min_w(0)
+                  .truncate()
+                  .tooltip(tag)
+                  .px(6)
+                  .py(1)
+                  .rounded(4)
+                  .bg(t.raised)
+                  .text_size(10.5)
+                  .text_color(t.dim)
+                  .child(tag),
+              ),
+            ),
+          div().flex_none().text_size(11).text_color(t.dim).child(age(at)),
+        ),
+      );
+  }
+
+  claudeCard(t, account, isNamed) {
+    const { folder, name, at, windows, extra } = account;
+    return this.card(t, "claude", { id: folder.split("/").pop(), tag: isNamed ? name : "", at })
+      .children(expectedWindows("claude", windows).map((limit) => meter(t, limit)))
+      .when(!at, (el) => el.child(div().text_size(11).text_color(t.muted).child(NO_NUMBERS_HINT)))
+      .when(Boolean(extra), (el) => el.child(this.extraCredit(t, extra)));
+  }
+
+  extraCredit(t, { spent, limit, currency, used, at }) {
+    const amounts = [spent, limit].filter((amount) => amount !== null).map((amount) => money(amount, currency));
+    return box(t)
+      .child(
+        line(
+          h_flex()
+            .gap(6)
+            .items_center()
+            .child(label(t, "Extra Credit:"))
+            .child(div().text_size(12).font_medium().text_color(t.foreground).child(amounts.join(" / "))),
+          div().text_size(10.5).text_color(t.dim).child(age(at)),
+        ),
+      )
+      .when(used !== null, (el) => el.child(bar(t, used, 6, t.surface)));
+  }
+
+  codexCard(t, account, isNamed) {
+    const { folder, name, plan, at, windows, resets, tokensToday, turnsToday } = account;
+    const tag = [isNamed && name, planName(plan)].filter(Boolean).join(" · ");
+    return this.card(t, "codex", { id: folder.split("/").pop(), tag, at })
+      .children(expectedWindows("codex", windows).map((limit) => meter(t, limit)))
+      .when(resets > 0, (el) =>
+        el.child(
+          box(t).child(
+            line(
+              label(t, "✨ Free Resets:", t.ansi2),
+              div().text_size(12).font_medium().text_color(t.foreground).child(`${resets} available`),
+            ),
+          ),
+        ),
+      )
+      .child(
+        h_flex()
+          .gap(10)
+          .child(metric(t, "Today's Token Volume", formatTokenCount(tokensToday)))
+          .child(metric(t, "Today's Active Turns", String(turnsToday ?? "—"))),
+      );
+  }
+
+  antigravityCard(t, { at, groups, stepsToday, sessionsToday }) {
+    return this.card(t, "antigravity", { id: "antigravity", at })
+      .children(
+        inPairs(
+          groups.map((group) => this.antigravityGroup(t, group)),
+          8,
+        ),
+      )
+      .child(
+        h_flex()
+          .gap(10)
+          .child(metric(t, "Today's Steps", formatTokenCount(stepsToday)))
+          .child(metric(t, "Active Sessions", String(sessionsToday ?? "—"))),
+      );
+  }
+
+  antigravityGroup(t, { name, active, windows }) {
+    const row = (limit) => {
+      const resets = resetText(limit);
+      const used = limit.used === null ? "—" : `${limit.used}% (${100 - limit.used}% left)`;
+      return v_flex()
+        .gap(3)
+        .child(
+          line(
+            h_flex()
+              .gap(6)
+              .items_center()
+              .child(div().text_size(11).text_color(t.foreground).child(windowName(limit.minutes, "group")))
+              .when(Boolean(resets), (el) =>
+                el.child(div().text_size(10.5).text_color(t.dim).child(`(${resets.toLowerCase()})`)),
+              ),
+            div().text_size(11).font_semibold().text_color(getBarColor(t, limit.used)).child(used),
+          ),
+        )
+        .child(bar(t, limit.used, 5, t.surface));
+    };
+
+    return box(t)
+      .border_1()
+      .border_color(active ? t.accent : t.border)
+      .child(
+        h_flex()
+          .gap(6)
+          .items_center()
+          .child(
+            div()
+              .text_size(12)
+              .font_semibold()
+              .text_color(active ? t.accent : t.foreground)
+              .child(name),
+          )
+          .when(active, (el) =>
+            el.child(
+              div()
+                .px(5)
+                .py(1)
+                .rounded(4)
+                .bg(t.accent)
+                .text_size(9.5)
+                .font_semibold()
+                .text_color(t.accent_foreground)
+                .child("ACTIVE"),
+            ),
+          ),
+      )
+      .children(windows.map(row));
+  }
+
+  render() {
     const t = theme();
-    if (this.role === "widget") {
-      return this.renderWidget(t, cx);
-    }
-    return this.renderDialog(t, cx);
+    return this.role === "widget" ? this.renderWidget(t) : this.renderDialog(t);
   }
 }

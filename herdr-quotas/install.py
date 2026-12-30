@@ -4,7 +4,8 @@
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+REPOSITORY = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPOSITORY))
 
 from mod_installer import Mod, inside, installer_options, run
 
@@ -23,6 +24,7 @@ def agent_quotas(herdr, options) -> Mod:
     return Mod(
         source=Path(__file__).resolve().parent / "mods" / "agent-quotas",
         keys=("ctrl-b q",),
+        shares=(REPOSITORY / "agent_limits.py",),
         place=None if options.without_widget else card,
         remove_block=CARD["id"] if options.remove_widget else "",
     )

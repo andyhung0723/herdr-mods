@@ -21,9 +21,9 @@ class Statusline(unittest.TestCase):
             (subagents / "agent-1.meta.json").write_text(
                 json.dumps(dict(toolUseId="t1", description="Look around"))
             )
-            cache = Path(home, ".cache/team-monitor")
+            cache = Path(home, ".cache/herdr")
             cache.mkdir(parents=True)
-            (cache / "claude-statusline-input.json").write_text(
+            (cache / "claude-statusline.json").write_text(
                 json.dumps(dict(transcript_path=str(transcript)))
             )
             done = subprocess.run(

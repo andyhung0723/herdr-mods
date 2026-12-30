@@ -17,7 +17,7 @@ Herdr Mods 幫 macOS 上的 [Herdr](https://herdr.dev/) 桌面版加上面板、
 
 | Mod                                        | 有什麼                                                                                                              | 在哪裡                 |
 | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------- | ---------------------- |
-| [`herdr-quotas`](herdr-quotas/README.md)   | Claude Code、Codex 和 Antigravity 剩多少額度                                                                        | 側邊欄卡片、`Ctrl+B Q` |
+| [`herdr-quotas`](herdr-quotas/README.md)   | 每個 Claude Code、Codex 和 Antigravity 帳號用了多少額度                                                             | 側邊欄卡片、`Ctrl+B Q` |
 | [`herdr-status`](herdr-status/README.md)   | 狀態列，顯示目前 agent 的模型、context 和額度，以及現在的輸入法                                                     | 底部                   |
 | [`herdr-agents`](herdr-agents/README.md)   | 每個 agent 底下有幾個 subagent 在跑、幾個在等你                                                                     | 側邊欄                 |
 | [`herdr-sessions`](herdr-sessions)         | 以前的 Claude Code、Codex 和 Antigravity 對話，點一下就接續                                                         | 側邊欄                 |
@@ -70,7 +70,7 @@ Herdr Mods 幫 macOS 上的 [Herdr](https://herdr.dev/) 桌面版加上面板、
 | `herdr-spectra`                | [Spectra](https://github.com/kaochenlong/spectra-app) app 或它的 `spectra` 指令                |
 | `herdr-services`               | Docker 或 OrbStack，只有容器清單需要                                                           |
 | `herdr-status`                 | Xcode Command Line Tools，只有輸入法標示需要                                                   |
-| `herdr-quotas`、`herdr-status` | 你想看的 CLI：`claude`、`codex` 或 `agy`                                                       |
+| `herdr-quotas`、`herdr-status` | Claude Code、Codex 或 Antigravity。Claude Code [多一個步驟](#4-即時更新-claude-code-的數字)    |
 | `herdr-chrome`                 | 在 Microsoft Edge 或 Google Chrome 開著 YouTube Music。macOS 可能會問要不要讓 Herdr 控制瀏覽器 |
 | `herdr-files`                  | [Path Finder](https://cocoatech.io/)，只有「Reveal in Path Finder」需要                        |
 
@@ -126,6 +126,38 @@ cp -R herdr-toast/mods/enhanced-toast ~/.config/herdr-app/mods/
 ```bash
 herdr-app do app.restart
 ```
+
+### 4. 即時更新 Claude Code 的數字
+
+只有 `herdr-quotas` 和 `herdr-status` 需要這一步。Claude Code 會把目前對話用的模型、context 用了多少、額度剩多少交給狀態列指令，存下來 mod 才讀得到。不做的話，額度只有在 Claude Code 裡打開 `/usage` 時才會更新，狀態列也不會顯示模型和 context。
+
+把這段存成 `~/.claude/statusline.sh`：
+
+```sh
+#!/usr/bin/env bash
+input=$(cat)
+(
+  umask 077
+  cache="$HOME/.cache/herdr"
+  mkdir -p "$cache"
+  printf '%s' "$input" > "$cache/statusline.$$" &&
+    mv "$cache/statusline.$$" "$cache/claude-statusline.json"
+)
+```
+
+再加進 `~/.claude/settings.json`：
+
+```json
+{
+  "statusLine": { "type": "command", "command": "bash ~/.claude/statusline.sh" }
+}
+```
+
+- **已經有狀態列腳本：** 把這幾行放在最前面，原本讀輸入的地方改讀 `$input`。
+- **Claude Code 裡也想看到東西：** 這段腳本不會印出任何字。在後面 `echo` 什麼，狀態列就顯示什麼。
+- **有好幾個帳號：** 每個帳號都要加同樣的設定，例如 `~/.claude-work/settings.json`，可以共用同一個腳本。
+
+Pro、Max 和 Ultra 訂閱者才有額度數字，而且每個對話要等第一次回覆之後才有。檔案裡有對話紀錄的位置和 session ID，所以只有你讀得到。
 
 ### 安裝程式會改什麼
 
@@ -231,7 +263,7 @@ python3 herdr-git/install.py --restore ~/.config/herdr-app/backups/enhanced-git-
 ## 權限和資料
 
 - **Mod 用你的身分執行。** 它能讀你的檔案、啟動程式，和你執行的其他程式一樣。安裝前先看過內容。
-- **`herdr-quotas` 會用你的 Claude Code 登入。** 它從 macOS Keychain 讀出 token，向 `api.anthropic.com` 查用量，不會把 token 存到別的地方。Codex 是讀 `~/.codex` 裡的檔案並執行 `codex app-server`，Antigravity 是執行 `agy`。`herdr-status` 用同樣的方式讀 Codex 和 Antigravity。
+- **`herdr-quotas` 和 `herdr-status` 會讀 agent 留在你電腦上的資料，** 也就是 `~/.claude*`、`~/.codex*` 和 `~/.gemini` 裡的設定、對話紀錄和用量數字。它們不讀 Keychain 或 `auth.json` 裡的登入資料，自己也不連網。要更新的數字時，會執行 agent 自己的程式：`agy` 最多 5 分鐘一次，`codex app-server` 只有打開額度視窗時才執行。按 Refresh 兩個都會馬上執行。最後一次的數字存在 `~/.cache/herdr`，只有你讀得到。
 - **`herdr-git` 和 `herdr-github` 用你自己的權限。** 它們用你已經登入的帳號執行 `git` 和 `gh`。
 - **有些按鈕會真的動到東西。** 你可以停掉程式或容器、push commit、刪除檔案。
 - **文字可能直接送給 agent。** `herdr-todo`、`herdr-git` 和 `herdr-github` 會把提示詞打進 agent 的終端機並按下 Enter。PR 和 CI 紀錄裡有別人寫的文字，mod 會標明那是不可信的內容，但 agent 還是有可能照做。
@@ -241,8 +273,8 @@ python3 herdr-git/install.py --restore ~/.config/herdr-app/backups/enhanced-git-
 
 - **`herdr-chrome` 不會把它的終端機標題列放進版面，** 只會複製 `glass-pane` 這個 mod。Herdr 內建的標題列會顯示 git 分支，我們的沒有。
 - **沒有裝 `herdr-tabs` 的話，服務、Spectra 和待辦不會有按鈕。** Herdr 自己的分頁列只有內建面板的按鈕。快捷鍵不受影響。
-- **額度和狀態列只認得兩個 Claude Code 帳號，** 也就是 `~/.claude` 和 `~/.claude-work`，Codex 只認得 `~/.codex`。`herdr-sessions` 會找出所有以 `~/.claude` 或 `~/.codex` 開頭的資料夾。
-- **額度數字可能會失效，** 例如 Claude Code、Codex 或 Antigravity 改變回報用量的方式時。
+- **額度和狀態列只在家目錄裡找帳號，** 也就是名稱以 `~/.claude` 或 `~/.codex` 開頭的資料夾。用 `CLAUDE_CONFIG_DIR` 或 `CODEX_HOME` 放到別處的帳號不會出現。用 API key 的話沒有額度可以顯示。
+- **額度數字可能會失效，** 例如 Claude Code、Codex 或 Antigravity 改變存在電腦上的內容時。那些內容大多沒有公開的格式說明。
 
 ## 目錄
 
@@ -250,6 +282,7 @@ python3 herdr-git/install.py --restore ~/.config/herdr-app/backups/enhanced-git-
 | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `herdr-*/mods/<name>/`    | Mod 本身：`mod.json`、`main.js`、輔助程式和圖示                                                                                                                      |
 | `herdr-*/install.py`      | 安裝程式                                                                                                                                                             |
+| `agent_limits.py`         | 讀額度的程式，`herdr-quotas` 和 `herdr-status` 安裝時各帶一份                                                                                                        |
 | `mod_installer.py`        | 安裝程式共用的程式                                                                                                                                                   |
 | `herdr-*/tests/`          | 測試                                                                                                                                                                 |
 | `icons/`、`programs.json` | Agent 的圖示，以及哪個程式用哪個圖示。沒有安裝程式會複製它們，要自己把圖示放進 `~/.config/herdr-app/custom-icons/`，再把內容加進 `~/.config/herdr-app/programs.json` |

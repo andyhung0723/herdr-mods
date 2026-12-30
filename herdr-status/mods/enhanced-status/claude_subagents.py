@@ -12,7 +12,7 @@ import sys
 
 SUBAGENT_TOOL_NAMES = {"Agent", "Task", "subagent", "dispatch_agent"}
 DEFAULT_STATUSLINE_INPUT = os.path.expanduser(
-    "~/.cache/team-monitor/claude-statusline-input.json"
+    "~/.cache/herdr/claude-statusline.json"
 )
 TAIL_BYTES = 4 * 1024 * 1024
 AGENT_TAIL_BYTES = 16 * 1024

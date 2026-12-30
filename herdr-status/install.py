@@ -10,7 +10,8 @@ from pathlib import Path
 from typing import Optional
 from xml.parsers.expat import ExpatError
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+REPOSITORY = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPOSITORY))
 
 from mod_installer import (
     InstallError,
@@ -210,6 +211,7 @@ MOD = Mod(
     ),
     only_in_layout=True,
     stops_unless_shown=True,
+    shares=(REPOSITORY / "agent_limits.py",),
     made_later=("ime-watcher",),
     last_step=input_source_helper,
 )
