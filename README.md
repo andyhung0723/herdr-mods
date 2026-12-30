@@ -107,7 +107,7 @@ for mod in herdr-*/; do
 done
 ```
 
-`herdr-chrome` and `herdr-status` usually stop if your layout is based on [a recent `main`](#known-limits). The others still get installed.
+If your layout has no place for a mod and no shortcut opens it, its first install stops. The others still get installed.
 
 `herdr-loadout` finds your copy of Agent Loadout through the `loadout` command. If it can't, tell it where you cloned it:
 
@@ -239,8 +239,6 @@ If you still have `wallpaper-carousel`, which used to be here, delete its folder
 
 ## Known limits
 
-- **`herdr-chrome` and `herdr-status` don't fit the `main` layout of Herdr 0.1.21.** It has no place for the clock and the status bar, so their installers stop and change nothing. If another layout of yours already shows them, they only update the mod. They do fit a layout you copied from an older `main`, such as the one in 0.1.11. The [Workspace view](herdr-spaces/WORKSPACE.md) needs both.
-- **`herdr-spaces` takes the place of the search field** in the sidebar of Herdr 0.1.21. `Cmd+Shift+P` still opens the search.
 - **`herdr-chrome` doesn't put its terminal title bar in your layout.** It only copies the mod, `glass-pane`. Herdr's own title bar shows the git branch, and this one doesn't.
 - **Services, Spectra and Todo have no button without `herdr-tabs`.** Herdr's own tab bar only has buttons for its own panels. Their shortcuts work without it.
 - **Quotas and the status bar know two Claude Code accounts,** `~/.claude` and `~/.claude-work`, and one Codex account, `~/.codex`. `herdr-sessions` finds every folder that starts with `~/.claude` or `~/.codex`.

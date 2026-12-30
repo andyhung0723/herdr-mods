@@ -107,7 +107,7 @@ for mod in herdr-*/; do
 done
 ```
 
-如果你的版面是從[新版的 `main`](#已知限制) 複製的，`herdr-chrome` 和 `herdr-status` 通常會停下，其他的還是會裝好。
+第一次安裝某個 mod 時，如果版面沒有位置放它，也沒有快捷鍵能打開它，安裝程式會停下。其他的還是會裝好。
 
 `herdr-loadout` 會透過 `loadout` 指令找到你的 Agent Loadout。找不到的話，告訴它你 clone 到哪裡：
 
@@ -239,8 +239,6 @@ python3 herdr-git/install.py --restore ~/.config/herdr-app/backups/enhanced-git-
 
 ## 已知限制
 
-- **Herdr 0.1.21 的 `main` 版面放不下 `herdr-chrome` 和 `herdr-status`。** 裡面沒有時鐘和狀態列的位置，所以它們的安裝程式會停下，什麼都不改。如果你的其他版面已經在用，就只更新 mod。從舊版 `main` 複製來的版面可以用，例如 0.1.11 的。[Workspace 檢視](herdr-spaces/WORKSPACE.md)需要這兩個 mod。
-- **`herdr-spaces` 會占用搜尋欄的位置。** Herdr 0.1.21 的搜尋欄在側邊欄，裝了之後要用 `Cmd+Shift+P` 打開搜尋。
 - **`herdr-chrome` 不會把它的終端機標題列放進版面，** 只會複製 `glass-pane` 這個 mod。Herdr 內建的標題列會顯示 git 分支，我們的沒有。
 - **沒有裝 `herdr-tabs` 的話，服務、Spectra 和待辦不會有按鈕。** Herdr 自己的分頁列只有內建面板的按鈕。快捷鍵不受影響。
 - **額度和狀態列只認得兩個 Claude Code 帳號，** 也就是 `~/.claude` 和 `~/.claude-work`，Codex 只認得 `~/.codex`。`herdr-sessions` 會找出所有以 `~/.claude` 或 `~/.codex` 開頭的資料夾。

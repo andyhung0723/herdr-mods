@@ -28,15 +28,15 @@ function find(node, id) {
 // The sidebar's rail goes by its width, not a flag: dragging its edge narrows it too.
 const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
 
-// To the rail (matching the 48px tool-dock), or back to the width it had.
-function toggleSidebar() {
-  const width = find(layout(), "sidebar")?.size?.px;
-  if (!narrow() && typeof width === "number" && width >= 160) setShared("sidebar.width", width);
-  // Mods edited before the rail went by width still read the flag.
-  setShared("sidebar.collapsed", !narrow());
-  const restored = Math.max(240, Number(shared("sidebar.width")) || 276);
-  run("layout.resize", { id: "sidebar", px: narrow() ? restored : 48 });
-  run("layout.resize", { id: "brand", px: narrow() ? 122 : 112 });
+// Herdr 0.1.21's own row at the top of the sidebar. It has the window buttons and folds the sidebar.
+const hasTopRow = (node) =>
+  (node?.content?.mod === "sheet-side" && node.content.props?.part === "top") ||
+  (node?.children ?? []).some((child) => hasTopRow(child));
+
+// The top row remembers the width it folds the sidebar from, for each layout.
+function expandSidebar() {
+  const width = shared(JSON.stringify(["sidebar.width", shared("layout")]));
+  run("layout.resize", { id: "sidebar", px: typeof width === "number" && width >= 160 ? width : 268 });
 }
 
 const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}]+/u, "").trim();
@@ -280,15 +280,24 @@ export default class Agents extends View {
     }
   }
 
+  // On macOS, the top row leaves its button out of the rail and counts on this list to have one.
+  expandButton(t, height) {
+    return h_flex().id("agents-expand").w(36).h(height).flex_none().items_center().justify_center()
+      .tooltip("Expand sidebar").cursor_pointer().text_color(t.dim).hover(s => s.text_color(t.foreground))
+      .on_click(expandSidebar).child("»");
+  }
+
   navigation(t, active, collapsed, blocked) {
     const options = [["spaces", "Workspace"], ["agents", "Activity"], ["sessions", "Sessions"]];
     const current = options.findIndex(([id]) => id === active);
     if (collapsed) {
       const [next, title] = options[(current + 1) % options.length];
-      return h_flex().id("workspace-cycle").h(42).flex_none().justify_center().items_center()
+      const cycle = (height) => h_flex().id("workspace-cycle").h(height).flex_none().justify_center().items_center()
         .tooltip(`Switch to ${title}`).cursor_pointer().text_color(t.accent)
         .on_click(() => this.switchWorkspace(next))
         .child(svg("mods/workspace-chrome/layers.svg").size(16));
+      if (!hasTopRow(layout())) return cycle(42);
+      return v_flex().flex_none().items_center().child(cycle(24)).child(this.expandButton(t, 18));
     }
     return h_flex().h(42).px(8).gap(3).flex_none().items_center()
       .children(options.map(([id, label]) => h_flex().id(`workspace-view-${id}`)
@@ -578,8 +587,8 @@ export default class Agents extends View {
     return v_flex()
       .size_full()
       .min_h(0)
-      .border_t(1)
-      .border_color(t.border)
+      // Herdr 0.1.21's layout draws the lines between the lists itself
+      .when(!hasTopRow(layout()), (el) => el.border_t(1).border_color(t.border))
       .text_size(13)
       .when(Boolean(nav), el => el.child(nav))
       .when(!collapsed, (el) =>
@@ -618,6 +627,9 @@ export default class Agents extends View {
           .overflow_y_scrollbar()
           .mode("always")
           .children(rows)
+      )
+      .when(collapsed && !nav && hasTopRow(layout()), (el) =>
+        el.child(h_flex().flex_none().justify_center().child(this.expandButton(t, 28))),
       );
   }
 }

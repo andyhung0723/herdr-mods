@@ -14,6 +14,7 @@ from mod_installer import (
     command_line,
     content,
     installer_options,
+    is_top_of_sidebar,
     pick_layout,
     run,
 )
@@ -57,9 +58,17 @@ def turn_on(node: dict, option: str) -> None:
     }
 
 
+def keeps_its_look(layout: dict) -> bool:
+    """Newer versions of Herdr have a look that also works with light themes."""
+    return any(map(is_top_of_sidebar, blocks(layout)))
+
+
 def required_blocks(layout: dict) -> dict:
     found = {}
-    for name in ("sidebar", "sidebar-lists", "work-body", "main", *LISTS):
+    names = ["sidebar-lists", *LISTS]
+    if not keeps_its_look(layout):
+        names += ["sidebar", "work-body", "main"]
+    for name in names:
         named = [node for node in blocks(layout) if node.get("id") == name]
         if len(named) != 1:
             raise InstallError(
@@ -79,13 +88,19 @@ def required_blocks(layout: dict) -> dict:
             raise InstallError(
                 f"{mod} has to be in sidebar-lists, in a block called {name}."
             )
-    if not isinstance(content(found["main"]).get("pane"), dict):
+    if "main" in found and not isinstance(content(found["main"]).get("pane"), dict):
         raise InstallError("The block called main doesn't show terminals.")
     return found
 
 
 def turn_into_workspace(layout: dict, named: dict) -> None:
-    lists, pane = named["sidebar-lists"], named["main"]["content"]["pane"]
+    add_navigation(named)
+    if not keeps_its_look(layout):
+        make_dark(layout, named)
+
+
+def add_navigation(named: dict) -> None:
+    lists = named["sidebar-lists"]
     agents, spaces, sessions = in_order = [named[name] for name in LISTS]
     others = [node for node in lists["children"] if node.get("id") not in LISTS]
     lists.update(children=in_order + others, resizable=False)
@@ -95,6 +110,9 @@ def turn_into_workspace(layout: dict, named: dict) -> None:
     turn_on(agents, "workspaceNav")
     turn_on(spaces, "workspaceTree")
 
+
+def make_dark(layout: dict, named: dict) -> None:
+    pane = named["main"]["content"]["pane"]
     bars = [
         block_of(layout, mod)
         for mod in ("enhanced-tabs", "tool-dock", "enhanced-status")

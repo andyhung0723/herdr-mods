@@ -5,7 +5,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, HoverCard } from "gpui-base";
-import { spaces, machines, panes, terminals, focused, run, openOverlay, closeOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, props, appHome } from "herdr";
+import { spaces, machines, panes, terminals, focused, run, openOverlay, closeOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, props, appHome, keys } from "herdr";
 
 function teamWorker(terminal) {
   const { owner, provider, model, role } = terminal.labels ?? {};
@@ -29,6 +29,27 @@ function find(node, id) {
 
 // The sidebar's rail goes by its width, not a flag: dragging its edge narrows it too.
 const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
+
+// Herdr 0.1.21's own row at the top of the sidebar.
+const hasTopRow = (node) =>
+  (node?.content?.mod === "sheet-side" && node.content.props?.part === "top") ||
+  (node?.children ?? []).some((child) => hasTopRow(child));
+
+// In a window on macOS, that row has no search field: the list of spaces starts with it.
+const needsSearch = () => window()?.platform === "macos" && !window().fullscreen && !narrow() && hasTopRow(layout());
+
+const MODIFIERS = { ctrl: "⌃", alt: "⌥", shift: "⇧", cmd: "⌘", super: "⌘", win: "⌘", secondary: "⌘", fn: "Fn" };
+
+// "cmd-shift-p" as macOS writes it: ⇧⌘P
+function macShortcut(strokes) {
+  return (strokes.match(/\S+/g) ?? []).map((stroke) => {
+    const [, names = "", key] = stroke.match(/^(.*-)?(.+)$/);
+    const held = names.toLowerCase().split("-").map((name) => MODIFIERS[name]);
+    if (/^[A-Z]$/.test(key)) held.push("⇧");
+    const label = key === "escape" ? "Esc" : key[0].toUpperCase() + key.slice(1);
+    return [...new Set(Object.values(MODIFIERS))].filter((sign) => held.includes(sign)).join("") + label;
+  }).join(", ");
+}
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 // `ps`: panes(), read once by the caller (each read copies every pane).
@@ -1242,6 +1263,17 @@ export default class Spaces extends View {
       );
   }
 
+  search(t) {
+    const width = find(layout(), "sidebar")?.size?.px ?? Infinity;
+    const shortcut = keys().find((k) => k.section === "global" && k.action === "app.palette")?.keys;
+    return h_flex().id("spaces-search").h(28).flex_1().min_w(0).items_center().px(9).gap(8).rounded(7)
+      .bg(t.hover).text_color(t.dim).hover(s => s.bg(t.selected).text_color(t.foreground)).cursor_pointer()
+      .on_click(() => run("app.palette"))
+      .child(image("frame/welcome/herdr.png").size(16).rounded(4).flex_none())
+      .child(div().flex_1().min_w(0).truncate().text_size(12.5).child("Search or run"))
+      .when(Boolean(shortcut) && width >= 210, el => el.child(div().flex_none().text_size(11).child(macShortcut(shortcut))));
+  }
+
   render(cx) {
     const t = theme();
     const p = typeof props === "function" ? props() : {};
@@ -1262,6 +1294,9 @@ export default class Spaces extends View {
     const rows = this.grouped(t, collapsed);
     this.saveExpansion(sp);
     return v_flex().size_full().min_h(0).text_size(13)
+      .when(needsSearch(), el => el.child(
+        h_flex().flex_none().px(8).pt(p?.workspaceTree ? 8 : 0).child(this.search(t))
+      ))
       .child(
         h_flex()
           .id("spaces-header")

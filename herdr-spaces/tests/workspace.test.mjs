@@ -30,7 +30,7 @@ async function workspace(mod, read = async () => ({ code: 1 }), { secondSpace = 
     spaces: () => spaces, machines: () => [], panes: () => panes, focused: () => focus,
     agents: () => panes.map(p => ({ ...p, address: p.terminal, space: "s", space_name: "Space", pane_name: p.name })),
     setAgentOrder: order => orders.push(Array.from(order)), terminals: () => terminals,
-    theme: () => ({}), shared: key => state.get(key), setShared: (key, value) => state.set(key, value),
+    keys: () => [], theme: () => ({}), shared: key => state.get(key), setShared: (key, value) => state.set(key, value),
     layout: () => ({ children: sidebarWidth === null ? blocks : [{ id: "sidebar", size: { px: sidebarWidth }, children: blocks }] }), props: () => ({ workspaceTree: true, workspaceNav: true }),
     run(cmd, args) {
       events.push([cmd, { ...args }]);

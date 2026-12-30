@@ -179,20 +179,29 @@ def shows(layout: dict, mod: str) -> bool:
     return any(content(node).get("mod") == mod for node in blocks(layout))
 
 
+def block_called(layout: dict, name: str) -> dict:
+    return next((node for node in blocks(layout) if node.get("id") == name), {})
+
+
 def has_block(layout: dict, name: str) -> bool:
-    return any(node.get("id") == name for node in blocks(layout))
+    return bool(block_called(layout, name))
+
+
+def is_panel(node: dict, *names: str) -> bool:
+    """Newer versions of Herdr draw several panels with one mod: "a-mod:its-part"."""
+    shown, props = content(node).get("mod"), content(node).get("props")
+    part = props.get("part") if isinstance(props, dict) else None
+    return shown in names or f"{shown}:{part}" in names
+
+
+def is_top_of_sidebar(node: dict) -> bool:
+    """The row with the window buttons and the fold button, in Herdr 0.1.21's main layout."""
+    return is_panel(node, "sheet-side:top")
 
 
 def instead_of(shipped: str, mod: str, *newer: str) -> Place:
-    """Newer versions of Herdr may draw the same panel with "a-mod" or "a-mod:its-part"."""
-
-    def is_shipped(node: dict) -> bool:
-        shown, props = content(node).get("mod"), content(node).get("props")
-        part = props.get("part") if isinstance(props, dict) else None
-        return shown in (shipped, *newer) or f"{shown}:{part}" in newer
-
     def add(layout: dict) -> bool:
-        replaced = [node for node in blocks(layout) if is_shipped(node)]
+        replaced = [node for node in blocks(layout) if is_panel(node, shipped, *newer)]
         for node in replaced:
             node["content"]["mod"] = mod
         return bool(replaced)
@@ -205,7 +214,7 @@ def inside(parent: str, block: dict, where: str, **options: bool) -> Place:
     mod = block["content"]["mod"]
 
     def add(layout: dict) -> bool:
-        holder = next((n for n in blocks(layout) if n.get("id") == parent), {})
+        holder = block_called(layout, parent)
         if has_block(layout, block["id"]) or "children" not in holder:
             return False
         holder["children"].append(copy.deepcopy(block))

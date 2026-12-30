@@ -1,8 +1,10 @@
 # Workspace 導覽
 
-把你的版面換成 Workspace 檢視：側邊欄上方多一排切換，可以看 Workspace、Activity 或 Sessions。主題和快捷鍵不變，背景會改成深色不透明。
+把你的版面換成 Workspace 檢視：側邊欄上方多一排切換，可以看 Workspace、Activity 或 Sessions。主題和快捷鍵不變。
 
-先裝好 `herdr-agents`、`herdr-spaces`、`herdr-sessions`、`herdr-tabs`、`herdr-status` 和 `herdr-chrome`，都放在同一個版面。少了哪個，安裝程式會列出要執行的指令，不會改任何東西。Herdr 0.1.21 的 `main` 版面放不下 `herdr-status` 和 `herdr-chrome`，所以從它複製來的版面不能用。
+用 Herdr 0.1.21 的 `main` 複製來的版面，外觀也不變，深色和淺色主題都能用。更早的版面（例如 0.1.11 的）會改成深色不透明的背景。
+
+先裝好 `herdr-agents`、`herdr-spaces`、`herdr-sessions`、`herdr-tabs`、`herdr-status` 和 `herdr-chrome`，都放在同一個版面。少了哪個，安裝程式會列出要執行的指令，不會改任何東西。
 
 在 repo 根目錄執行：
 
@@ -25,6 +27,7 @@ python3 herdr-spaces/install_workspace.py --restore "$HOME/.config/herdr-app/bac
 - Workspace 與 Activity 的 Agent 列使用旋轉圖示（執行中）、灰色終端機圖示（背景中，這一輪已結束，只剩背景 shell 還在跑）、驚嘆號（待確認）、勾號（完成）、時鐘（閒置）搭配文字。沒有回報狀態的終端不顯示標籤。
 - 切換焦點、恢復 Session 或減少 Pane 數量時，已展開的 Space 和 Tab 都會保持展開。只有點箭頭才收合。收合 Space 會保留底下各 Tab 的狀態。重新聚焦時會展開目標路徑，其他項目維持原狀。展開設定以 ID 儲存在本機。
 - 同分頁移到其他可見 Pane 的清單列，停留 120ms 預覽標題列。聚焦後短亮 600ms。縮放中的分頁只預覽分割結構。
+- 在 0.1.21 的版面，macOS 視窗模式的搜尋欄位於 Workspace 清單最上面。Activity 和 Sessions 沒有搜尋欄，要用 `Cmd+Shift+P` 打開。全螢幕和其他系統的搜尋欄在側邊欄最上面，三種檢視都看得到。側邊欄收合時不會顯示搜尋欄。
 - Activity 保留釘選、優先度、群組與子代理預覽。三種檢視共用同一套 Agent 鍵盤順序。Sessions 沿用原本的歷史對話模組。
 - 分頁列的 ← 與 → 在最近 100 筆 Pane 紀錄之間移動，跳過已關閉的 Pane。歷史保留在分頁列實例，重新載入會清空。
 

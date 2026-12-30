@@ -52,13 +52,17 @@ ONLY_IN_LAYOUT = [
     "herdr-status",
     "herdr-tabs",
 ]
-# Herdr 0.1.21's main layout has no place for these
-NEEDS_OLDER_HERDR = ["herdr-chrome", "herdr-status"]
+# These go to another place in the main layout of an older Herdr
+DIFFERENT_IN_OLDER_HERDR = ["herdr-chrome", "herdr-status"]
 LOOK = ("background", "border", "radius", "shadow")
+CLOCK = "enhanced-workspace-chrome"
 
 
 def block(name, mod, **more):
     return {"id": name, "type": "block", "content": {"mod": mod, **more}}
+
+
+NO_ROOM = {"id": "root", "type": "row", "children": [block("mine", "mine")]}
 
 
 def main_layout():
@@ -97,7 +101,7 @@ def main_layout():
             "type": "row",
             "children": [{"id": "sheet", "type": "row", "children": sheet}],
         },
-        {"id": "work-bottom", "type": "row", "children": []},
+        {"id": "work-bottom", "type": "row", "size": {"px": 8}, "children": []},
     ]
     return {
         "id": "root",
@@ -414,9 +418,12 @@ class InstallerTest(unittest.TestCase):
     def each_installer(self, folders=INSTALLERS):
         """Gives every installer a new computer. A failure names the installer it happened with."""
         for folder in folders:
-            self.new_computer(older_herdr=folder in NEEDS_OLDER_HERDR)
-            self.testing = folder
-            yield folder, *INSTALLERS[folder]
+            for older_herdr in (False, True):
+                if older_herdr and folder not in DIFFERENT_IN_OLDER_HERDR:
+                    continue
+                self.new_computer(older_herdr)
+                self.testing = f"{folder}, older Herdr" if older_herdr else folder
+                yield folder, *INSTALLERS[folder]
 
     def _formatMessage(self, msg, standard):
         return (
@@ -764,14 +771,21 @@ class ShowingTheMod(InstallerTest):
             if folder == "herdr-tabs":
                 expected.append("tool-dock")
             self.assertEqual(added, expected)
-            self.assertEqual([name for name in ids if name not in added], before)
-            # The clock also draws the footer
-            changed = {shown_by, "sidebar-footer"} if folder == "herdr-chrome" else {}
+            removed = [name for name in before if name not in ids]
+            takes_the_gap = folder == "herdr-status" and shown_by not in before
+            self.assertEqual(removed, ["work-bottom"] if takes_the_gap else [])
+            self.assertEqual(
+                [name for name in ids if name not in added],
+                [name for name in before if name not in removed],
+            )
+            # In an older Herdr, the clock also draws the footer
+            draws_footer = folder == "herdr-chrome" and shown_by in before
+            changed = {shown_by, *(["sidebar-footer"] if draws_footer else [])}
             for node in nodes(self.main_layout()):
-                if node["id"] not in {shown_by, *changed}:
+                if node["id"] not in {*changed, *removed}:
                     now = find(layout, node["id"])
                     self.assertEqual(now.get("content"), node.get("content"))
-            self.assertEqual(mods_in(layout).count(mod), len(changed) or 1)
+            self.assertEqual(mods_in(layout).count(mod), len(changed))
 
     def test_first_install_keeps_the_look_of_the_layout(self):
         for folder, *_ in self.each_installer():
@@ -779,6 +793,8 @@ class ShowingTheMod(InstallerTest):
             self.install(folder)
             layout = self.layout()
             for node in nodes(self.main_layout()):
+                if node["id"] == "work-bottom" and folder == "herdr-status":
+                    continue
                 now = {**find(layout, node["id"])}
                 for part in (now, node):
                     part.pop("children", None)
@@ -794,22 +810,113 @@ class ShowingTheMod(InstallerTest):
                     self.assertFalse(set(LOOK) & set(node), node)
 
     def test_no_room_and_no_other_way_to_open_it(self):
-        bare = {"id": "root", "type": "row", "children": [block("notes", "notes")]}
         for folder, mod, *_ in self.each_installer(ONLY_IN_LAYOUT):
-            self.show_own_layout(tree=bare)
+            self.show_own_layout(tree=NO_ROOM)
             says = f"Layout main-popup has no place for {mod}"
             self.assert_stops(folder, says=says)
             self.assertEqual(self.tools_used(), [])
 
-    def test_todays_main_layout_has_no_place_for_the_clock_and_the_status_bar(self):
-        for folder in NEEDS_OLDER_HERDR:
-            mod = INSTALLERS[folder][0]
-            self.new_computer()
-            self.assert_stops(folder, says=f"has no place for {mod}")
-            self.assertEqual({call["args"][0] for call in self.calls()}, set())
-            self.show_own_layout()
-            self.assert_stops(folder, says=f"has no place for {mod}")
-            self.assertEqual(self.tools_used(), [])
+    def test_status_bar_replaces_the_gap_below_the_terminals(self):
+        self.show_own_layout()
+        self.install("herdr-status")
+        self.assertEqual(
+            find(self.layout(), "work")["children"][-1],
+            {**block("status", "enhanced-status"), "size": {"px": 32}},
+        )
+
+    def test_status_bar_keeps_the_invisible_blocks_below_it(self):
+        tree = self.main_layout()
+        find(tree, "work")["children"].append({**block("mine", "mine"), "hidden": True})
+        self.show_own_layout(tree=tree)
+        self.install("herdr-popup")
+        self.install("herdr-status")
+        rows = [node["id"] for node in find(self.layout(), "work")["children"]]
+        self.assertEqual(rows[-3:], ["status", "mine", "popup-terminal-controller"])
+
+    def test_clock_goes_below_the_row_of_herdr(self):
+        self.show_own_layout()
+        self.install("herdr-chrome")
+        top, clock, lists, _ = find(self.layout(), "sidebar")["children"]
+        self.assertEqual((top["id"], lists["id"]), ("sidebar-top", "sidebar-lists"))
+        self.assertEqual(clock, {**block("brand", CLOCK), "size": {"px": 86}})
+
+    def test_everything_fits_in_a_new_herdr(self):
+        self.show_own_layout()
+        for folder in INSTALLERS:
+            self.install(folder)
+        shown = mods_in(self.layout())
+        for folder, (mod, _, shown_by) in INSTALLERS.items():
+            if shown_by:
+                self.assertIn(mod, shown)
+        self.assertIsNone(find(self.layout(), "work-bottom"))
+
+    def assert_no_place(self, folder, change):
+        """Changes the main layout of today's Herdr first."""
+        self.new_computer()
+        tree = self.main_layout()
+        change(tree)
+        self.show_own_layout(tree=tree)
+        self.assert_stops(folder, says=f"has no place for {INSTALLERS[folder][0]}")
+        self.assertEqual(self.tools_used(), [])
+
+    def test_no_place_for_the_status_bar(self):
+        def gap(tree):
+            return find(tree, "work")["children"][-1]
+
+        def add_to_gap(tree):
+            gap(tree)["children"].append(block("mine", "mine"))
+
+        def show_in_gap(tree):
+            gap(tree).update(block("work-bottom", "mine"))
+
+        def add_below(tree):
+            find(tree, "work")["children"].append(block("mine", "mine"))
+
+        def move_above_the_terminals(tree):
+            rows = find(tree, "work")["children"]
+            rows.insert(1, rows.pop())
+
+        def move_the_gap(tree):
+            find(tree, "sidebar")["children"].append(
+                find(tree, "work")["children"].pop()
+            )
+
+        def name_another_block_status(tree):
+            find(tree, "sidebar-lists")["children"].append(block("status", "mine"))
+
+        for change in (
+            lambda tree: gap(tree).update(id="renamed"),
+            add_to_gap,
+            show_in_gap,
+            add_below,
+            move_above_the_terminals,
+            lambda tree: find(tree, "work").update(type="row"),
+            move_the_gap,
+            name_another_block_status,
+        ):
+            self.assert_no_place("herdr-status", change)
+
+    def test_no_place_for_the_clock(self):
+        def move_the_row(tree):
+            find(tree, "work")["children"].insert(
+                0, find(tree, "sidebar")["children"].pop(0)
+            )
+
+        def name_another_block_brand(tree):
+            find(tree, "sidebar-lists")["children"].append(block("brand", "mine"))
+
+        for change in (
+            lambda tree: find(tree, "sidebar").update(id="renamed"),
+            lambda tree: find(tree, "sidebar").update(type="row"),
+            lambda tree: find(tree, "sidebar-top")["content"].update(mod="mine"),
+            lambda tree: find(tree, "sidebar-top")["content"]["props"].update(
+                part="foot"
+            ),
+            lambda tree: find(tree, "sidebar-top")["content"].update(props=None),
+            move_the_row,
+            name_another_block_brand,
+        ):
+            self.assert_no_place("herdr-chrome", change)
 
     def test_replaces_every_block_of_the_panel_it_stands_in_for(self):
         tree = self.main_layout()
@@ -823,19 +930,18 @@ class ShowingTheMod(InstallerTest):
         (self.home / "mods" / mod / "main.js").write_text("older version")
 
     def test_no_room_for_a_mod_that_an_earlier_installer_only_copied(self):
-        for folder in NEEDS_OLDER_HERDR:
+        for folder in DIFFERENT_IN_OLDER_HERDR:
             mod = INSTALLERS[folder][0]
             self.new_computer()
-            self.show_own_layout()
+            self.show_own_layout(tree=NO_ROOM)
             self.put_in_an_older_version(mod)
             self.assert_stops(folder, says=f"has no place for {mod}")
 
     def test_no_room_for_an_update_of_the_other_mods(self):
-        bare = {"id": "root", "type": "row", "children": [block("mine", "mine")]}
         for folder in ("herdr-files", "herdr-popup", "herdr-scratchpad"):
             mod = INSTALLERS[folder][0]
             self.new_computer()
-            self.show_own_layout(tree=bare)
+            self.show_own_layout(tree=NO_ROOM)
             self.put_in_an_older_version(mod)
             self.install(folder, *([] if folder == "herdr-files" else ["--no-key"]))
             main = self.home / "mods" / mod / "main.js"
@@ -844,9 +950,10 @@ class ShowingTheMod(InstallerTest):
             self.assertNotIn("--layout main-popup", self.output)
 
     def test_no_room_in_main_but_a_layout_of_the_user_shows_it(self):
-        for folder in NEEDS_OLDER_HERDR:
+        for folder in DIFFERENT_IN_OLDER_HERDR:
             mod = INSTALLERS[folder][0]
             self.new_computer()
+            write_json(self.home / "layouts" / "main.json", NO_ROOM)
             self.put_in_an_older_version(mod)
             older = older_main_layout()
             find(older, INSTALLERS[folder][2])["content"]["mod"] = mod
@@ -856,19 +963,19 @@ class ShowingTheMod(InstallerTest):
             self.assertNotEqual(main.read_text(), "older version")
             self.assertIn("layout main, which has no place for it", self.output)
             self.assert_stops(folder, "--layout", "main", says="comes with Herdr")
-            self.show_own_layout()
+            self.show_own_layout(tree=NO_ROOM)
             says = f"has no place for {mod}"
             self.assert_stops(folder, "--layout", "main-popup", says=says)
 
     def test_no_room_here_but_another_layout_shows_it(self):
-        for folder in NEEDS_OLDER_HERDR:
+        for folder in DIFFERENT_IN_OLDER_HERDR:
             mod = INSTALLERS[folder][0]
             self.new_computer()
             self.put_in_an_older_version(mod)
             older = older_main_layout()
             find(older, INSTALLERS[folder][2])["content"]["mod"] = mod
             self.show_own_layout("second", tree=older)
-            self.show_own_layout()
+            self.show_own_layout(tree=NO_ROOM)
             self.install(folder)
             main = self.home / "mods" / mod / "main.js"
             self.assertNotEqual(main.read_text(), "older version")
@@ -1089,7 +1196,6 @@ class SameOptionsEverywhere(InstallerTest):
                     self.assertIn("layouts/main-popup.json", self.output)
 
     def test_does_not_change_other_mods_or_this_repository(self):
-        self.new_computer(older_herdr=True)
         self.show_own_layout()
         source = ROOT / "herdr-tabs" / "mods" / "enhanced-tabs" / "main.js"
         text = source.read_bytes()
@@ -1257,7 +1363,6 @@ class Backups(InstallerTest):
         self.assertEqual(after, before)
 
     def test_backups_never_replace_each_other(self):
-        self.new_computer(older_herdr=True)
         self.show_own_layout()
         old = self.home / "backups" / "keys-20260101-000000.json"
         old.parent.mkdir()

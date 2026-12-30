@@ -16,6 +16,7 @@ async function harness({ props: customProps = {}, exec: customExec = null, sideb
     panes: () => [],
     terminals: () => [],
     focused: () => null,
+    keys: () => [],
     run: (cmd, args) => events.push(["run", cmd, args]),
     openOverlay: (spec) => events.push(["openOverlay", spec]),
     closeOverlay: (id) => events.push(["closeOverlay", id]),

@@ -39,6 +39,17 @@ function find(node, id) {
 
 const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
 
+// Herdr 0.1.21's own row at the top of the sidebar. It has the window buttons and folds the sidebar.
+const hasTopRow = (node) =>
+  (node?.content?.mod === "sheet-side" && node.content.props?.part === "top") ||
+  (node?.children ?? []).some((child) => hasTopRow(child));
+
+// The top row remembers the width it folds the sidebar from, for each layout.
+function expandSidebar() {
+  const width = shared(JSON.stringify(["sidebar.width", shared("layout")]));
+  run("layout.resize", { id: "sidebar", px: typeof width === "number" && width >= 160 ? width : 268 });
+}
+
 export function toggleSidebarRail() {
   const sidebar = find(layout(), "sidebar");
   const width = sidebar?.size?.px;
@@ -294,6 +305,7 @@ export default class EnhancedWorkspaceChrome extends View {
   render(cx) {
     const t = theme();
     const collapsed = narrow();
+    const belowTopRow = hasTopRow(layout());
     const clock = formatClock(new Date());
 
     if (props()?.footer) {
@@ -344,6 +356,8 @@ export default class EnhancedWorkspaceChrome extends View {
       const isPlaying = Boolean(hasSong && song.playing);
       const doneColor = t.done ?? "#6be6b5";
       const isMacWindowed = window()?.platform === "macos" && !window()?.fullscreen;
+      // The top row has no room for its button beside the window buttons
+      const herdrExpands = belowTopRow && !(isMacWindowed && window()?.titlebar === "none");
       const musicTooltip = hasSong
         ? `${song.title}${song.artist ? ` · ${song.artist}` : ""}\n點擊${isPlaying ? "暫停" : "播放"}`
         : "YouTube Music\n點擊嘗試喚醒播放器";
@@ -352,8 +366,8 @@ export default class EnhancedWorkspaceChrome extends View {
         .id("enhanced-brand")
         .size_full()
         .px(6)
-        .pt(isMacWindowed ? 26 : 8)
-        .pb(6)
+        .pt(belowTopRow ? 3 : isMacWindowed ? 26 : 8)
+        .pb(belowTopRow ? 2 : 6)
         .gap(3)
         .items_center()
         .justify_center()
@@ -384,25 +398,28 @@ export default class EnhancedWorkspaceChrome extends View {
                 .child(clock.hm || clock.time.slice(0, 5))
             )
         )
-        .child(
-          h_flex()
-            .id("sidebar-expand-btn")
-            .w(34)
-            .h(28)
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .rounded(8)
-            .text_color(t.muted)
-            .cursor_pointer()
-            .tooltip("展開側欄")
-            .hover((s) => s.bg(t.hover).text_color(t.foreground))
-            .on_mouse_down("left", stopMouseDown)
-            .on_click((_e, clickCx) => {
-              clickCx?.stop_propagation?.();
-              toggleSidebarRail();
-            })
-            .child(svg("mods/enhanced-workspace-chrome/panel-left.svg").size(14))
+        .when(!herdrExpands, (el) =>
+          el.child(
+            h_flex()
+              .id("sidebar-expand-btn")
+              .w(34)
+              .h(28)
+              .flex_none()
+              .items_center()
+              .justify_center()
+              .rounded(8)
+              .text_color(t.muted)
+              .cursor_pointer()
+              .tooltip("展開側欄")
+              .hover((s) => s.bg(t.hover).text_color(t.foreground))
+              .on_mouse_down("left", stopMouseDown)
+              .on_click((_e, clickCx) => {
+                clickCx?.stop_propagation?.();
+                if (belowTopRow) expandSidebar();
+                else toggleSidebarRail();
+              })
+              .child(svg("mods/enhanced-workspace-chrome/panel-left.svg").size(14))
+          )
         )
         .child(
           h_flex()
@@ -449,7 +466,7 @@ export default class EnhancedWorkspaceChrome extends View {
       .id("enhanced-brand")
       .size_full()
       .px(10)
-      .pt(isMacWindowed ? 28 : 8)
+      .pt(belowTopRow ? 4 : isMacWindowed ? 28 : 8)
       .pb(4)
       .justify_center()
       .child(
@@ -521,25 +538,27 @@ export default class EnhancedWorkspaceChrome extends View {
                           .child(clock.date)
                       )
                   )
-                  .child(
-                    div()
-                      .id("sidebar-collapse-btn")
-                      .size(20)
-                      .flex_none()
-                      .flex()
-                      .items_center()
-                      .justify_center()
-                      .rounded(6)
-                      .text_color(t.dim)
-                      .cursor_pointer()
-                      .tooltip("收合側欄 (Icon Rail)")
-                      .hover((s) => s.bg(t.hover).text_color(t.foreground))
-                      .on_mouse_down("left", stopMouseDown)
-                      .on_click((_e, clickCx) => {
-                        clickCx?.stop_propagation?.();
-                        toggleSidebarRail();
-                      })
-                      .child(svg("mods/enhanced-workspace-chrome/panel-left.svg").size(12))
+                  .when(!belowTopRow, (el) =>
+                    el.child(
+                      div()
+                        .id("sidebar-collapse-btn")
+                        .size(20)
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(6)
+                        .text_color(t.dim)
+                        .cursor_pointer()
+                        .tooltip("收合側欄 (Icon Rail)")
+                        .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                        .on_mouse_down("left", stopMouseDown)
+                        .on_click((_e, clickCx) => {
+                          clickCx?.stop_propagation?.();
+                          toggleSidebarRail();
+                        })
+                        .child(svg("mods/enhanced-workspace-chrome/panel-left.svg").size(12))
+                    )
                   )
               )
           )

@@ -15,14 +15,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from mod_installer import (
     InstallError,
     Mod,
+    Place,
     Step,
+    block_called,
+    has_block,
     instead_of,
     remove_leftovers,
     run,
     shows,
 )
 
-MOD_FOLDER = "mods/enhanced-status"
+STATUS_BAR = "enhanced-status"
+MOD_FOLDER = f"mods/{STATUS_BAR}"
 SOURCE = f"{MOD_FOLDER}/ime-watcher.swift"
 HELPER = f"{MOD_FOLDER}/ime-watcher"
 LABEL = "com.herdr.ime-watcher"
@@ -127,7 +131,7 @@ def input_source_helper(herdr, changes):
     program = program_of(current)
     is_ours = program is not None and program.resolve() == helper
     is_needed = herdr.read(SOURCE) is not None and any(
-        shows(herdr.read_layout(name), "enhanced-status") for name in herdr.layouts()
+        shows(herdr.read_layout(name), STATUS_BAR) for name in herdr.layouts()
     )
     is_built = (
         is_needed
@@ -173,9 +177,37 @@ def input_source_helper(herdr, changes):
     return None
 
 
+def add_status_bar(layout: dict) -> bool:
+    in_older_herdr = instead_of("workspace-status", STATUS_BAR)
+    return in_older_herdr.add(layout) or replace_gap_below_terminals(layout)
+
+
+def replace_gap_below_terminals(layout: dict) -> bool:
+    work = block_called(layout, "work")
+    if work.get("type") != "column" or has_block(layout, "status"):
+        return False
+    # Mods that only open a window have a block of 0px at the end
+    visible = [
+        row
+        for row in work.get("children", [])
+        if not row.get("hidden") and row.get("size") != {"px": 0}
+    ]
+    last = visible[-1] if visible else {}
+    is_empty = not last.get("children") and "content" not in last
+    if last.get("id") != "work-bottom" or not is_empty:
+        return False
+    last.clear()
+    last.update(id="status", type="block", size={"px": 32}, content={"mod": STATUS_BAR})
+    return True
+
+
 MOD = Mod(
-    source=Path(__file__).resolve().parent / "mods" / "enhanced-status",
-    place=instead_of("workspace-status", "enhanced-status"),
+    source=Path(__file__).resolve().parent / "mods" / STATUS_BAR,
+    place=Place(
+        lambda layout: shows(layout, STATUS_BAR),
+        "the status bar below the terminals",
+        add_status_bar,
+    ),
     only_in_layout=True,
     stops_unless_shown=True,
     made_later=("ime-watcher",),

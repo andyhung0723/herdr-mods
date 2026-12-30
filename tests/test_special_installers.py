@@ -15,7 +15,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from mod_installer import Mod
 from test_installers import (
     KEYS,
-    NEEDS_OLDER_HERDR,
     ROOT,
     InstallerTest,
     block,
@@ -574,18 +573,18 @@ class Wallpaper(SpecialInstallerTest):
 
 class TwoModsInOneInstaller(InstallerTest):
     def test_both_are_copied_and_checked(self):
-        for folder, mods in {
+        mods = {
             "herdr-chrome": ("enhanced-workspace-chrome", "glass-pane"),
             "herdr-tabs": ("enhanced-tabs", "tool-dock"),
-        }.items():
-            self.new_computer(older_herdr=folder in NEEDS_OLDER_HERDR)
+        }
+        for folder, *_ in self.each_installer(mods):
             self.show_own_layout()
             self.install(folder)
-            for mod in mods:
+            for mod in mods[folder]:
                 self.assertTrue((self.home / "mods" / mod / "main.js").is_file())
             self.assertEqual([call["args"][0] for call in self.calls()], ["check"] * 2)
             self.install(folder, "--restore", str(self.backups()[0].parent))
-            for mod in mods:
+            for mod in mods[folder]:
                 self.assertFalse((self.home / "mods" / mod).exists())
             self.assertEqual(self.layout(), self.main_layout())
 
@@ -612,14 +611,14 @@ class TwoModsInOneInstaller(InstallerTest):
         self.assert_stops("herdr-tabs", says="dock is broken")
 
     def test_restore_when_only_the_second_one_is_still_used(self):
-        for folder, tree in {
+        uses = {
             "herdr-chrome": {"header": {"content": {"mod": "glass-pane"}}},
             "herdr-tabs": {"content": {"mod": "tool-dock"}},
-        }.items():
-            self.new_computer(older_herdr=folder in NEEDS_OLDER_HERDR)
+        }
+        for folder, *_ in self.each_installer(uses):
             self.show_own_layout()
             self.install(folder)
-            used = {**self.main_layout(), "children": [{"id": "x", **tree}]}
+            used = {**self.main_layout(), "children": [{"id": "x", **uses[folder]}]}
             write_json(self.home / "layouts" / "second.json", used)
             backup = str(self.backups()[0].parent)
             self.assert_stops(folder, "--restore", backup, says="second.json")
@@ -699,9 +698,9 @@ class TwoModsInOneInstaller(InstallerTest):
         self.assertEqual(find(self.layout(), "mine"), find(tree, "mine"))
 
     def test_clock_only_fits_in_the_block_it_resizes(self):
+        self.new_computer(older_herdr=True)
         tree = self.main_layout()
-        footer = block("sidebar-footer", "workspace-chrome", props={"footer": True})
-        find(tree, "sidebar")["children"].append(footer)
+        find(tree, "brand")["id"] = "renamed"
         self.show_own_layout(tree=tree)
         self.assert_stops("herdr-chrome", says="has no place")
 
@@ -752,9 +751,11 @@ class SessionsBlock(InstallerTest):
 
 class WorkspaceView(SpecialInstallerTest):
     needed = ("agents", "chrome", "sessions", "spaces", "status", "tabs")
+    older_herdr = True
+    changed_blocks = ("sidebar", "sidebar-lists", "work-body", "main")
 
     def setUp(self):
-        self.new_computer(older_herdr=True)
+        self.new_computer(self.older_herdr)
         self.show_own_layout()
 
     def install_what_it_needs(self, *leave_out):
@@ -822,8 +823,10 @@ class WorkspaceView(SpecialInstallerTest):
         find(tree, "agents")["content"]["props"] = {"workspaceNav": True}
         self.show_own_layout(tree=tree)
         self.assertEqual(self.workspace(), 0, self.output)
+        before = find(tree, "spaces")["content"].get("props", {})
         self.assertEqual(
-            find(self.layout(), "spaces")["content"]["props"], {"workspaceTree": True}
+            find(self.layout(), "spaces")["content"]["props"],
+            {**before, "workspaceTree": True},
         )
 
     def test_again_keeps_later_changes(self):
@@ -939,7 +942,7 @@ class WorkspaceView(SpecialInstallerTest):
     def test_missing_parts_of_the_layout(self):
         self.install_what_it_needs()
         usual = self.layout()
-        for name in ("sidebar", "sidebar-lists", "work-body", "main"):
+        for name in self.changed_blocks:
             tree = json.loads(json.dumps(usual))
             find(tree, name)["id"] = "renamed"
             self.show_own_layout(tree=tree)
@@ -1018,6 +1021,35 @@ class WorkspaceView(SpecialInstallerTest):
         self.assertEqual(self.workspace("--dry-run"), 0, self.output)
         self.assertIn("layouts/main-popup.json", self.output)
         self.assertEqual(self.files(), before)
+
+
+class WorkspaceViewInTodaysHerdr(WorkspaceView):
+    older_herdr = False
+    changed_blocks = ("sidebar-lists",)
+
+    def test_applies_the_view(self):
+        """Herdr's own look works with light and dark themes, so only the lists change."""
+        self.install_what_it_needs()
+        expected = self.layout()
+        self.assertEqual(self.workspace(), 0, self.output)
+        lists = find(expected, "sidebar-lists")
+        spaces, agents, sessions = lists["children"]
+        agents.update(size={"px": 42}, min=42, hidden=False)
+        agents["content"]["props"] = {"part": "agents", "workspaceNav": True}
+        spaces.update(size={"weight": 1}, min=0, hidden=False)
+        spaces["content"]["props"] = {"part": "spaces", "workspaceTree": True}
+        sessions.update(size={"weight": 1}, min=0, hidden=True)
+        lists.update(children=[agents, spaces, sessions], resizable=False)
+        self.assertEqual(self.layout(), expected)
+        self.assertTrue(self.output.isascii(), self.output)
+
+    def test_applies_the_view_without_the_blocks_it_does_not_change(self):
+        self.install_what_it_needs()
+        tree = self.layout()
+        for name in ("work-body", "main"):
+            find(tree, name)["id"] = f"my-{name}"
+        self.show_own_layout(tree=tree)
+        self.assertEqual(self.workspace(), 0, self.output)
 
 
 if __name__ == "__main__":
