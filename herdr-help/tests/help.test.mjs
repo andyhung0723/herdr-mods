@@ -11,7 +11,7 @@ const MOCK_KEYS = [
   { keys: "ctrl-b g", action: "mod.open:enhanced-git", section: "global" },
   { keys: "ctrl-b m", action: "mod.open:markdown-preview", section: "global" },
   { keys: "ctrl-b t", action: "popup-terminal.toggle", section: "layout:main-popup" },
-  { keys: "ctrl-b alt-b", action: "wallpaper-carousel.toggle", section: "global" },
+  { keys: "ctrl-b s", action: "scratchpad.toggle", section: "global" },
   { keys: "cmd-t", action: "tab.new", section: "global" },
   { keys: "ctrl-1", action: "space.select:1", section: "global" },
   { keys: "cmd-d", action: "pane.split:right", section: "global" },

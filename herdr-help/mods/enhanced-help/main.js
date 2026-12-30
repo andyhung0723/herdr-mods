@@ -6,7 +6,7 @@ import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { keys, props, closeOverlay, theme } from "herdr";
 
 const GROUPS = [
-  ["Custom Mods & Extensions", /^mod\.open:(?!picker$|enhanced-help$)|^popup-terminal|^scratchpad|^wallpaper-carousel/],
+  ["Custom Mods & Extensions", /^mod\.open:(?!picker$|enhanced-help$)|^popup-terminal|^scratchpad/],
   ["Spaces", /^space\./],
   ["Tabs", /^tab\./],
   ["Panes", /^pane\./],
@@ -28,8 +28,6 @@ const FRIENDLY_LABELS = {
   "mod.open:markdown-preview": "Markdown Dual-Column Preview",
   "mod.open:picker": "Command Palette & Switcher",
   "popup-terminal.toggle": "Toggle Floating Popup Terminal",
-  "wallpaper-carousel.toggle": "Toggle Matrix Digital Rain Loop",
-  "wallpaper-carousel.next": "Next Wallpaper Background",
   "scratchpad.toggle": "Toggle Scratchpad Note",
   "app.help": "Keybindings Cheat Sheet",
   "layout.toggle:sidebar": "Toggle Left Sidebar",
